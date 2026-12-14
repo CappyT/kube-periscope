@@ -107,9 +107,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   a browser login or a prompt works; then the TUI comes back.
 - **Session restore**: the last context, and for each context its namespace
   and open tabs (lists, dashboards, top views), plus the sort order of each
-  kind of list, are kept in `kscope/state.json` in the user config
-  directory (`~/Library/Application Support` on macOS, `~/.config` on
-  Linux, `%AppData%` on Windows; `KSCOPE_STATE` sets another path).
+  kind of list, are kept in `~/.config/kscope/state.json`
+  (`$XDG_CONFIG_HOME/kscope` when set, `%AppData%\kscope` on Windows;
+  `KSCOPE_STATE` sets another path).
   `--context`, `-n` and `-A` win over it; `--no-state` ignores it.
 - **Read-only mode** (`--read-only`) disables everything that changes the
   cluster: safe for production clusters.

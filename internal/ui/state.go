@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -39,16 +40,25 @@ type savedState struct {
 }
 
 // StatePath is where the session state is kept: $KSCOPE_STATE, else
-// kscope/state.json in the user's config directory; "" when there is none.
+// $XDG_CONFIG_HOME/kscope/state.json, else ~/.config/kscope/state.json
+// (%AppData%\kscope\state.json on Windows); "" when there is no home.
 func StatePath() string {
 	if p := os.Getenv("KSCOPE_STATE"); p != "" {
 		return p
 	}
-	dir, err := os.UserConfigDir()
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
+		return filepath.Join(x, "kscope", "state.json")
+	}
+	if runtime.GOOS == "windows" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			return filepath.Join(dir, "kscope", "state.json")
+		}
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "kscope", "state.json")
+	return filepath.Join(home, ".config", "kscope", "state.json")
 }
 
 func loadState(path string) *savedState {
