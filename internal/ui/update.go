@@ -62,6 +62,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case kubeconfigEditedMsg:
 		return m, m.onKubeconfigEdited(msg)
+	case remoteKubeconfigMsg:
+		return m, m.onRemoteKubeconfig(msg)
 	case bastionDoneMsg:
 		return m, m.onBastionDone(msg)
 	case pluginsIndexMsg:

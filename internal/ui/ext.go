@@ -43,6 +43,13 @@ var extensions = []extension{
 	{"ext-opencost", "OpenCost", "costs by namespace, workload or pod", ""},
 }
 
+// The sidebar and the extensions page list them by name, whatever the case.
+func init() {
+	sort.SliceStable(extensions, func(i, j int) bool {
+		return strings.ToLower(extensions[i].name) < strings.ToLower(extensions[j].name)
+	})
+}
+
 type extDetectedMsg struct {
 	client       *kube.Client
 	alertmanager *kube.ServiceRef

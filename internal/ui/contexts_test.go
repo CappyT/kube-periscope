@@ -3,11 +3,14 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/dedo1911/kube-periscope/internal/kube"
 )
 
 const testKubeconfig = `apiVersion: v1
@@ -219,6 +222,105 @@ func TestDuplicateAndEditContext(t *testing.T) {
 	os.WriteFile(path, []byte("not: [valid"), 0o600)
 	m.Update(kubeconfigEditedMsg{})
 	if !strings.Contains(m.status, "does not load") {
+		t.Errorf("status = %q", m.status)
+	}
+}
+
+// fetched is what an SSH import brings back: a k3s kubeconfig, already
+// named after its host.
+func fetched(t *testing.T, target, server string, local bool) *kube.RemoteFetch {
+	t.Helper()
+	host := target[strings.LastIndex(target, "@")+1:]
+	cfg, err := clientcmd.Load([]byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: ` + host + `
+  cluster: {server: "` + server + `"}
+users:
+- name: ` + host + `
+  user: {token: k3s-token}
+contexts:
+- name: ` + host + `
+  context: {cluster: ` + host + `, user: ` + host + `}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rk := &kube.RemoteKubeconfig{Target: target, Host: "10.0.0.5", File: "/etc/rancher/k3s/k3s.yaml", Config: cfg, Local: map[string]string{}}
+	if local {
+		rk.Local[host] = server
+	} else {
+		rk.Notes = []string{"server https://127.0.0.1:6443 → " + server}
+	}
+	return &kube.RemoteFetch{Target: target, Result: rk}
+}
+
+func TestImportOverSSH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script plugin")
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	os.WriteFile(filepath.Join(bin, "kubectl-bastion"), []byte("#!/bin/sh\necho \"$@\" >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", bin)
+
+	m, path := offlineModel(t)
+	runCmd(m, m.openContexts())
+	ct := m.activeTab().(*contextsTab)
+
+	// I asks for the host; a bad one is refused before ssh runs
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("I")})
+	p, ok := m.overlay.(*prompt)
+	if !ok || !strings.Contains(p.title, "over SSH") {
+		t.Fatalf("I: overlay = %+v", m.overlay)
+	}
+	p.input.SetValue("-oProxyCommand=evil")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.statusErr || !strings.Contains(m.status, "invalid SSH destination") {
+		t.Errorf("status = %q", m.status)
+	}
+
+	// the API server answers at the host's address: imported, nothing to ask
+	m.Update(remoteKubeconfigMsg{fetch: fetched(t, "ops@node1", "https://10.0.0.5:6443", false)})
+	if m.overlay != nil || m.statusErr {
+		t.Fatalf("overlay = %+v, status = %q", m.overlay, m.status)
+	}
+	for _, want := range []string{"imported node1 from ops@node1:/etc/rancher/k3s/k3s.yaml", "https://127.0.0.1:6443 → https://10.0.0.5:6443"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("status %q lacks %q", m.status, want)
+		}
+	}
+	if r := ct.selected(); r == nil || r.Name != "node1" {
+		t.Errorf("selection = %+v", r)
+	}
+	cfg, _ := clientcmd.LoadFromFile(path)
+	if c := cfg.Contexts["node1"]; c == nil || cfg.Clusters[c.Cluster].Server != "https://10.0.0.5:6443" || cfg.AuthInfos[c.AuthInfo].Token != "k3s-token" {
+		t.Fatalf("node1 = %+v", c)
+	}
+
+	// it does not: the bastion through the same host is offered
+	m.Update(remoteKubeconfigMsg{fetch: fetched(t, "ops@node2", "https://127.0.0.1:6443", true)})
+	c, ok := m.overlay.(*confirm)
+	if !ok || !strings.Contains(c.msg, "behind an SSH bastion through ops@node2") {
+		t.Fatalf("overlay = %+v", m.overlay)
+	}
+	press(m, "y")
+	calls, _ := os.ReadFile(log)
+	if want := "--kubeconfig " + path + " add node2 --jump ops@node2\n"; string(calls) != want {
+		t.Errorf("calls:\n%s\nwant:\n%s", calls, want)
+	}
+
+	// without kubectl-bastion it is only said; a name already taken gets a suffix
+	t.Setenv("PATH", t.TempDir())
+	m.overlay = nil
+	m.Update(remoteKubeconfigMsg{fetch: fetched(t, "node2", "https://127.0.0.1:6443", true)})
+	if m.overlay != nil || !strings.Contains(m.status, "node2-2: the API server listens on 10.0.0.5 itself") || !strings.Contains(m.status, "kubectl-bastion") {
+		t.Errorf("overlay = %+v, status = %q", m.overlay, m.status)
+	}
+
+	// a failed fetch changes nothing
+	m.Update(remoteKubeconfigMsg{fetch: &kube.RemoteFetch{Target: "node3"}, err: os.ErrDeadlineExceeded})
+	if !m.statusErr || !strings.HasPrefix(m.status, "import: ") {
 		t.Errorf("status = %q", m.status)
 	}
 }

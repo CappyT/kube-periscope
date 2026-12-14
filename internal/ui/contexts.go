@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ type contextsTickMsg struct{ tab int }
 
 // contextsTab manages the kubeconfig: the contexts with their cluster,
 // user, namespace, file and problems; switch, make current, set the
-// namespace, rename, delete, import, export, clean up. It works without a
+// namespace, rename, delete, import (a file, or over SSH), export, clean up. It works without a
 // connection to a cluster.
 type contextsTab struct {
 	*listTab
@@ -47,6 +48,7 @@ func (m *Model) openContexts() tea.Cmd {
 	ct := &contextsTab{listTab: l}
 	l.extra = []button{
 		{label: "import…", act: func(m *Model) tea.Cmd { return ct.askImport(m) }},
+		{label: "import (ssh)…", act: func(m *Model) tea.Cmd { return ct.askImportSSH(m) }},
 		{label: "clean up…", act: func(m *Model) tea.Cmd { return ct.askCleanup(m) }},
 	}
 	m.applySavedSort("contexts", l)
@@ -153,6 +155,8 @@ func (t *contextsTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 			return true, m.setStatus("kubeconfig reloaded", false)
 		case "i":
 			return true, t.askImport(m)
+		case "I":
+			return true, t.askImportSSH(m)
 		case "C":
 			return true, t.askCleanup(m)
 		case "N":
@@ -167,7 +171,7 @@ func (t *contextsTab) hints(m *Model) []string {
 		return t.listTab.hints(m)
 	}
 	h := []string{keyHint("⏎", "switch"), keyHint("u", "make current"), keyHint("s", "namespace"), keyHint("R", "rename"),
-		keyHint("D", "duplicate"), keyHint("E", "edit file"), keyHint("ctrl+d", "delete"), keyHint("i", "import"), keyHint("X", "export"), keyHint("C", "clean up"),
+		keyHint("D", "duplicate"), keyHint("E", "edit file"), keyHint("ctrl+d", "delete"), keyHint("i/I", "import file/ssh"), keyHint("X", "export"), keyHint("C", "clean up"),
 		keyHint("y", "view")}
 	if t.bastion {
 		h = append(h, keyHint("b", "bastion"))
@@ -421,6 +425,86 @@ func (t *contextsTab) askImport(m *Model) tea.Cmd {
 		return m.setStatus(msg, false)
 	})
 	return nil
+}
+
+type remoteKubeconfigMsg struct {
+	fetch *kube.RemoteFetch
+	err   error
+}
+
+// askImportSSH imports the kubeconfig of another machine, read over SSH
+// with the terminal (ssh may ask for a passphrase, sudo for a password).
+func (t *contextsTab) askImportSSH(m *Model) tea.Cmd {
+	title := "Import the kubeconfig of another machine over SSH into " + m.kc.DefaultFile() +
+		" (its credentials are copied here).\n[user@]host[:path], or a ~/.ssh/config alias; without a path: ~/.kube/config, then the k3s, rke2, kubeadm and microk8s ones:"
+	m.overlay = newPrompt(title, "", func(m *Model, v string) tea.Cmd {
+		if strings.TrimSpace(v) == "" {
+			return m.setStatus("no host given", true)
+		}
+		f, err := kube.NewRemoteFetch(v)
+		if err != nil {
+			return m.errStatus(err)
+		}
+		return tea.Exec(f, func(err error) tea.Msg { return remoteKubeconfigMsg{fetch: f, err: err} })
+	})
+	return nil
+}
+
+// onRemoteKubeconfig imports what askImportSSH fetched. A context whose API
+// server can only be used from the host itself is offered an SSH bastion
+// through it.
+func (m *Model) onRemoteKubeconfig(msg remoteKubeconfigMsg) tea.Cmd {
+	rk := msg.fetch.Result
+	if msg.err != nil || rk == nil {
+		if msg.err == nil {
+			msg.err = fmt.Errorf("nothing came back")
+		}
+		return m.setStatus("import: "+msg.err.Error(), true)
+	}
+	from := rk.Target + ":" + rk.File
+	var res kube.ImportResult
+	cmd := m.kubeconfigEdit("", func() error {
+		var err error
+		res, err = m.kc.ImportConfig(rk.Config, from)
+		return err
+	})
+	if m.statusErr {
+		return cmd
+	}
+	if ct := m.contextsTab(); ct != nil && len(res.Contexts) > 0 {
+		ct.selKey = res.Contexts[0]
+		ct.refresh()
+	}
+	msgText := "imported " + joinComma(res.Contexts) + " from " + from
+	for _, n := range rk.Notes {
+		msgText += " · " + n
+	}
+	if len(res.Renamed) > 0 {
+		msgText += " · renamed: " + strings.Join(res.Renamed, ", ")
+	}
+	var local []string // contexts to reach through the host
+	server := ""
+	for src, s := range rk.Local {
+		local, server = append(local, res.Names[src]), s
+	}
+	if len(local) == 0 {
+		return m.setStatus(msgText, false)
+	}
+	sort.Strings(local)
+	why := "the API server listens on " + rk.Host + " itself (" + server + ") and can't be used at its address from here"
+	if kube.BastionInstalled() == "" {
+		return m.setStatus(msgText+" · "+joinComma(local)+": "+why+": it needs a tunnel (kubectl-bastion does it)", false)
+	}
+	if len(local) > 1 {
+		return m.setStatus(msgText+" · "+joinComma(local)+": "+why+": b puts each behind a bastion ("+rk.Target+")", false)
+	}
+	name := local[0]
+	m.overlay = newConfirm("Context "+name+" imported from "+from+".\nIts API server listens on "+rk.Host+" itself ("+server+"), and at the address of "+rk.Host+
+		" it does not answer, or its certificate does not fit.\nPut "+name+" behind an SSH bastion through "+rk.Target+", with kubectl-bastion?",
+		"Use the bastion", func(m *Model) tea.Cmd {
+			return m.bastionRun(name, name+" now goes through "+rk.Target+" (T opens the tunnel)", "add", name, "--jump", rk.Target)
+		})
+	return m.setStatus(msgText, false)
 }
 
 func (t *contextsTab) askCleanup(m *Model) tea.Cmd {

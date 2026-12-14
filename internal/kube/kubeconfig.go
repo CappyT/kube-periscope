@@ -503,23 +503,30 @@ func (k *Kubeconfig) RemoveOrphans() ([]string, error) {
 // ImportResult says what an import added, and what had to be renamed.
 type ImportResult struct {
 	Contexts []string
-	Renamed  []string // "old → new"
+	Renamed  []string          // "old → new"
+	Names    map[string]string // context in the source → its name here
 }
 
 // Import adds the contexts of another kubeconfig file (with their clusters
 // and users, made self-contained) to the default file. Names already taken
 // get a suffix; identical clusters and users are reused.
 func (k *Kubeconfig) Import(path string) (ImportResult, error) {
-	var res ImportResult
 	src, err := clientcmd.LoadFromFile(path)
 	if err != nil {
-		return res, err
+		return ImportResult{}, err
 	}
+	return k.ImportConfig(src, path)
+}
+
+// ImportConfig is Import for a kubeconfig already loaded from somewhere
+// (named by from in errors).
+func (k *Kubeconfig) ImportConfig(src *clientcmdapi.Config, from string) (ImportResult, error) {
+	var res ImportResult
 	if err := clientcmdapi.FlattenConfig(src); err != nil {
 		return res, err
 	}
 	if len(src.Contexts) == 0 {
-		return res, fmt.Errorf("%s has no contexts", path)
+		return res, fmt.Errorf("%s has no contexts", from)
 	}
 	cfg, err := k.merged()
 	if err != nil {
@@ -562,6 +569,7 @@ func (k *Kubeconfig) Import(path string) (ImportResult, error) {
 		addedU[n] = u
 	}
 	addedX := map[string]*clientcmdapi.Context{}
+	res.Names = map[string]string{}
 	names := make([]string, 0, len(src.Contexts))
 	for n := range src.Contexts {
 		names = append(names, n)
@@ -581,6 +589,7 @@ func (k *Kubeconfig) Import(path string) (ImportResult, error) {
 		}
 		addedX[n] = c
 		res.Contexts = append(res.Contexts, n)
+		res.Names[name] = n
 	}
 	sort.Strings(res.Renamed)
 	err = editFile(k.DefaultFile(), func(c *clientcmdapi.Config) error {

@@ -184,7 +184,16 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   else uses them), export it as a self-contained file, import the contexts
   of another kubeconfig (names already taken get a suffix, identical
   clusters and users are reused, certificate files are embedded), and remove
-  the clusters and users no context uses. It works without a connection, so
+  the clusters and users no context uses. `I` imports the kubeconfig of
+  another machine over SSH (`[user@]host[:path]`, with the system's `ssh`,
+  so `~/.ssh/config` applies): without a path it takes `~/.kube/config` or
+  the k3s, rke2, kubeadm or microk8s one, with `sudo` when the file is
+  root's (asking for its password on the terminal). A lone context is named
+  after the host. A server on the host's loopback (`https://127.0.0.1:6443`)
+  becomes the host's address when the API server answers there with a
+  certificate that fits (setting `tls-server-name` if it only fits the old
+  name); when it does not, the server is left alone and Periscope offers to
+  put the context behind an SSH bastion through the same host. It works without a connection, so
   a broken context can be fixed from Periscope. With `KUBECONFIG=a:b:c`
   every change goes to the file the entry comes from; each file is backed up
   first (`<file>.kscope-<time>.bak`, the last 10 are kept), and a change is
@@ -295,7 +304,7 @@ Press `?` inside Periscope for the full list.
 | Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
 | Related objects | `enter` open · `r` the relations of the selected object · `a` actions · `R` reload |
 | Plugins | `enter` info · `I` install · `U` upgrade · `u` upgrade all · `ctrl+d` uninstall · `i` show the krew index · `R` krew update · `ctrl+y` copy the command |
-| Contexts (kubeconfig) | `enter` switch to it · `u` make current · `s` default namespace · `R` rename · `D` duplicate · `E` edit the file in `$EDITOR` · `ctrl+d` delete · `X` export · `i` import · `C` clean up · `y` view (redacted) · with kubectl-bastion: `b` bastion hops · `T`/`t` open/close the tunnel · `B` remove the bastion |
+| Contexts (kubeconfig) | `enter` switch to it · `u` make current · `s` default namespace · `R` rename · `D` duplicate · `E` edit the file in `$EDITOR` · `ctrl+d` delete · `X` export · `i` import · `I` import over SSH · `C` clean up · `y` view (redacted) · with kubectl-bastion: `b` bastion hops · `T`/`t` open/close the tunnel · `B` remove the bastion |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
 
 ## Configuration
