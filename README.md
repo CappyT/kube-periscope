@@ -178,7 +178,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   namespace and file, and what is wrong with it (missing cluster or user,
   expired or expiring client certificate, exec plugin not installed).
   Switch to a context, make it the kubeconfig's current one, set its default
-  namespace, rename it, delete it (with its cluster and user when nothing
+  namespace, rename it, duplicate it (with copies of its cluster and user,
+  so the copy can be changed without touching the original), edit its
+  file in `$EDITOR` (after a backup), delete it (with its cluster and user when nothing
   else uses them), export it as a self-contained file, import the contexts
   of another kubeconfig (names already taken get a suffix, identical
   clusters and users are reused, certificate files are embedded), and remove
@@ -188,6 +190,30 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   first (`<file>.kscope-<time>.bak`, the last 10 are kept), and a change is
   refused if the file was modified meanwhile. Comments in the file are not
   kept, as with `kubectl config`. Credentials are never shown.
+- **SSH bastions** with
+  [kubectl-bastion](https://github.com/dedo1911/kubectl-bastion), when it
+  is installed: the contexts view shows which contexts go through a jump
+  host, the hops, the original authentication behind them and whether the
+  tunnel is open; `b` puts a context behind a bastion (or changes its
+  hops), `T` opens the tunnel with the terminal (for a passphrase or a host
+  key), `t` closes it, `B` takes the context out from behind the bastion.
+  Changing the connected context reconnects to it. The top bar marks a
+  context behind a bastion with ⇄. Port-forwards use WebSockets (falling
+  back to SPDY), so they work through the bastion's SOCKS5 proxy too. When
+  the tunnel needs a passphrase after Periscope has started, open it with
+  `T`: in the background ssh can only use ssh-agent.
+- **kubectl plugins** (sidebar *Plugins*): one list of the plugins krew
+  installed and of every other `kubectl-*` executable on the `PATH` (what
+  `kubectl plugin list` shows), with source, version, description, the
+  command they add and what is wrong (an update in the krew index, a plugin
+  shadowing another one with the same name, a file that is not
+  executable). `i` adds the plugins of the krew indexes (custom indexes
+  included) not installed yet; `I` installs, `U` upgrades, `u` upgrades all,
+  `ctrl+d` uninstalls and `R` updates the indexes, running krew with its
+  output in a tab. Versions come from krew's local index: when it is
+  older than a day, the view runs `krew update` in the background first
+  (the title says when the index was last updated). Works without a
+  cluster.
 - **Configuration** (`~/.config/kscope/config.yaml`): color theme (`default`,
   `light`, `mono`, or any color overridden), key bindings, the images used
   for debugging; see [Configuration](#configuration).
@@ -268,7 +294,8 @@ Press `?` inside Periscope for the full list.
 | Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · `ctrl+y` copy (the matching lines while searching) |
 | Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
 | Related objects | `enter` open · `r` the relations of the selected object · `a` actions · `R` reload |
-| Contexts (kubeconfig) | `enter` switch to it · `u` make current · `s` default namespace · `R` rename · `ctrl+d` delete · `X` export · `i` import · `C` clean up · `y` view (redacted) |
+| Plugins | `enter` info · `I` install · `U` upgrade · `u` upgrade all · `ctrl+d` uninstall · `i` show the krew index · `R` krew update · `ctrl+y` copy the command |
+| Contexts (kubeconfig) | `enter` switch to it · `u` make current · `s` default namespace · `R` rename · `D` duplicate · `E` edit the file in `$EDITOR` · `ctrl+d` delete · `X` export · `i` import · `C` clean up · `y` view (redacted) · with kubectl-bastion: `b` bastion hops · `T`/`t` open/close the tunnel · `B` remove the bastion |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
 
 ## Configuration
@@ -307,8 +334,10 @@ Actions on objects: `describe`, `yaml`, `edit`, `edit-external`, `duplicate`,
 `uncordon`, `drain`, `node-shell`, `trigger`, `suspend`, `resume`,
 `reconcile`, `sync`, `backup`, `decode`, `vm-start`, `vm-stop`,
 `vm-restart`; in the contexts view: `switch-context`, `use-context`,
-`context-namespace`, `rename-context`, `export-context`, `delete-context`;
-Kyverno: `policy-reports`, `policy-mode`.
+`context-namespace`, `rename-context`, `export-context`, `delete-context`,
+`bastion-add`, `bastion-connect`, `bastion-stop`, `bastion-remove`;
+Kyverno: `policy-reports`, `policy-mode`; plugins: `plugin-info`,
+`plugin-install`, `plugin-upgrade`, `plugin-homepage`, `plugin-uninstall`.
 
 ## Building
 

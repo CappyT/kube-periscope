@@ -172,7 +172,53 @@ func TestContextPickerOffersManagement(t *testing.T) {
 	// the : palette works without a connection
 	m.overlay = nil
 	press(m, ":")
-	if p, ok := m.overlay.(*picker); !ok || len(p.items) != 2 {
+	if p, ok := m.overlay.(*picker); !ok || len(p.items) != 3 {
 		t.Errorf("palette offline = %+v", m.overlay)
+	}
+}
+
+func TestDuplicateAndEditContext(t *testing.T) {
+	m, path := offlineModel(t)
+	runCmd(m, m.openContexts())
+	ct := m.activeTab().(*contextsTab)
+	selectContext(t, ct, "prod")
+	press(m, "D")
+	p, ok := m.overlay.(*prompt)
+	if !ok || p.input.Value() != "prod-copy" {
+		t.Fatalf("D: overlay = %+v", m.overlay)
+	}
+	answer(t, m, "prod-staging")
+	if r := ct.selected(); r == nil || r.Name != "prod-staging" {
+		t.Errorf("selection after duplicating = %+v (status %q)", r, m.status)
+	}
+	cfg, _ := clientcmd.LoadFromFile(path)
+	c := cfg.Contexts["prod-staging"]
+	if c == nil || c.Cluster != "prod-staging" || c.AuthInfo != "prod-staging" || c.Namespace != "web" ||
+		cfg.AuthInfos["prod-staging"].Token != "secret-token" {
+		t.Fatalf("copy = %+v", c)
+	}
+	// change the copy only
+	press(m, "s")
+	answer(t, m, "staging")
+	if ct.infos["prod-staging"].Namespace != "staging" || ct.infos["prod"].Namespace != "web" {
+		t.Errorf("namespaces: copy %q, original %q", ct.infos["prod-staging"].Namespace, ct.infos["prod"].Namespace)
+	}
+
+	// E hands the file to the editor, after a backup
+	before, _ := filepath.Glob(path + ".kscope-*.bak")
+	t.Setenv("EDITOR", "true")
+	t.Setenv("KUBE_EDITOR", "")
+	t.Setenv("VISUAL", "")
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")}); cmd == nil {
+		t.Fatal("E returned no command")
+	}
+	if after, _ := filepath.Glob(path + ".kscope-*.bak"); len(after) <= len(before) {
+		t.Error("no backup before editing")
+	}
+	// back from the editor with a broken file: the error says so
+	os.WriteFile(path, []byte("not: [valid"), 0o600)
+	m.Update(kubeconfigEditedMsg{})
+	if !strings.Contains(m.status, "does not load") {
+		t.Errorf("status = %q", m.status)
 	}
 }

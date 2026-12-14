@@ -56,6 +56,8 @@ func tabMode(t tab) string {
 		return "RELATED"
 	case *contextsTab:
 		return "CONTEXTS"
+	case *pluginsTab:
+		return "PLUGINS"
 	}
 	return ""
 }

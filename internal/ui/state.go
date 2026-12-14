@@ -111,6 +111,8 @@ func sortKey(t tab) string {
 		return "helm"
 	case *contextsTab:
 		return "contexts"
+	case *pluginsTab:
+		return "plugins"
 	case *listTab:
 		return "list:" + t.res.ID()
 	}
@@ -136,6 +138,8 @@ func listOf(t tab) *listTab {
 	case *helmTab:
 		return t.listTab
 	case *contextsTab:
+		return t.listTab
+	case *pluginsTab:
 		return t.listTab
 	}
 	return nil
@@ -173,6 +177,8 @@ func (m *Model) snapshot() {
 			st.View = t.dashKey
 		case *contextsTab:
 			st.View = "contexts"
+		case *pluginsTab:
+			st.View = "plugins"
 		default:
 			continue // logs, shells, describe, YAML, port-forwards are not restored
 		}

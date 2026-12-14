@@ -60,6 +60,17 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.loaded(msg.text, msg.err)
 		}
 		return m, nil
+	case kubeconfigEditedMsg:
+		return m, m.onKubeconfigEdited(msg)
+	case bastionDoneMsg:
+		return m, m.onBastionDone(msg)
+	case pluginsIndexMsg:
+		return m, m.onPluginsIndex(msg)
+	case pluginsReloadMsg:
+		if t := m.pluginsTab(); t != nil {
+			t.reload()
+		}
+		return m, nil
 	case contextsTickMsg:
 		if t, ok := m.tabByID(msg.tab).(*contextsTab); ok {
 			if m.overlay == nil && !t.filtering {

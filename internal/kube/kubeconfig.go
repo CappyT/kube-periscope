@@ -36,6 +36,7 @@ type ContextInfo struct {
 	Auth      string // token, client certificate, exec <command>, ...
 	Expires   time.Time
 	Problems  []string
+	Bastion   *Bastion // behind kubectl-bastion
 }
 
 // Status is a short state for lists: "ok" or the first problem.
@@ -83,6 +84,10 @@ func (k *Kubeconfig) ContextInfos() ([]ContextInfo, error) {
 		}
 		if u, ok := cfg.AuthInfos[c.AuthInfo]; ok {
 			ci.Auth, ci.Expires = describeAuth(u)
+			if b, ok := bastionOf(u); ok {
+				ci.Bastion = &b
+				ci.Auth = "bastion via " + b.Via() + " (" + b.Original + ")"
+			}
 			if !ci.Expires.IsZero() && time.Now().After(ci.Expires) {
 				ci.Problems = append(ci.Problems, "certificate expired")
 			}
@@ -210,6 +215,19 @@ func backup(path string, data []byte, mode fs.FileMode) error {
 		old = old[1:]
 	}
 	return nil
+}
+
+// BackupFile backs up a kubeconfig file before it is changed by hand.
+func BackupFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return backup(path, data, st.Mode().Perm())
 }
 
 // Backups lists the backups of the kubeconfig files, newest last.
@@ -675,4 +693,83 @@ func (k *Kubeconfig) ContextYAML(name string) (string, error) {
 		origin = c.LocationOfOrigin
 	}
 	return "# from " + origin + " (credentials redacted)\n" + string(out), nil
+}
+
+// DuplicateResult names what DuplicateContext created.
+type DuplicateResult struct {
+	Context, Cluster, User string
+}
+
+// DuplicateContext copies a context under a new name, with copies of its
+// cluster and user (named after it), so that the copy can be changed
+// without touching the original: another namespace, server, credentials,
+// bastion. The copy goes to the file of the original; file paths in it are
+// made absolute.
+func (k *Kubeconfig) DuplicateContext(src, name string) (DuplicateResult, error) {
+	var res DuplicateResult
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return res, fmt.Errorf("invalid name %q", name)
+	}
+	cfg, err := k.merged()
+	if err != nil {
+		return res, err
+	}
+	if _, taken := cfg.Contexts[name]; taken {
+		return res, fmt.Errorf("context %q already exists", name)
+	}
+	ctx, file, err := k.contextFile(cfg, src)
+	if err != nil {
+		return res, err
+	}
+	free := func(taken func(string) bool) string {
+		if !taken(name) {
+			return name
+		}
+		for i := 2; ; i++ {
+			if n := fmt.Sprintf("%s-%d", name, i); !taken(n) {
+				return n
+			}
+		}
+	}
+	tmp := clientcmdapi.NewConfig()
+	newCtx := ctx.DeepCopy()
+	if cl, ok := cfg.Clusters[ctx.Cluster]; ok {
+		res.Cluster = free(func(s string) bool { _, t := cfg.Clusters[s]; return t })
+		tmp.Clusters[res.Cluster] = cl.DeepCopy()
+		newCtx.Cluster = res.Cluster
+	}
+	if u, ok := cfg.AuthInfos[ctx.AuthInfo]; ok {
+		res.User = free(func(s string) bool { _, t := cfg.AuthInfos[s]; return t })
+		tmp.AuthInfos[res.User] = u.DeepCopy()
+		newCtx.AuthInfo = res.User
+	}
+	if err := clientcmd.ResolveLocalPaths(tmp); err != nil {
+		return res, err
+	}
+	res.Context = name
+	err = editFile(file, func(c *clientcmdapi.Config) error {
+		for n, cl := range tmp.Clusters {
+			cl.LocationOfOrigin = ""
+			c.Clusters[n] = cl
+		}
+		for n, u := range tmp.AuthInfos {
+			u.LocationOfOrigin = ""
+			c.AuthInfos[n] = u
+		}
+		newCtx.LocationOfOrigin = ""
+		c.Contexts[name] = newCtx
+		return nil
+	})
+	return res, err
+}
+
+// ContextFile is the kubeconfig file that defines a context.
+func (k *Kubeconfig) ContextFile(name string) (string, error) {
+	cfg, err := k.merged()
+	if err != nil {
+		return "", err
+	}
+	_, file, err := k.contextFile(cfg, name)
+	return file, err
 }

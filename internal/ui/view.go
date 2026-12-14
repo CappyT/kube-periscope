@@ -70,6 +70,9 @@ func (m *Model) topBar() string {
 	} else if m.opts.Context != "" {
 		ctx = m.opts.Context
 	}
+	if _, ok := m.bastions[ctx]; ok {
+		ctx += " ⇄" // through an SSH bastion
+	}
 	if m.connErr != nil && m.client == nil {
 		ctx += " ⚠"
 	}

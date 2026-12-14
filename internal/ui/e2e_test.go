@@ -27,6 +27,10 @@ import (
 // runCmd executes cmd and feeds what it returns back into the model,
 // recursively (batches included). Commands that wait for timers are
 // skipped (status expiry, redraw ticks).
+// cmdWait is how long runCmd waits for a command before taking it for a
+// timer.
+var cmdWait = 200 * time.Millisecond
+
 func runCmd(m *Model, cmd tea.Cmd) {
 	if cmd == nil {
 		return
@@ -36,7 +40,7 @@ func runCmd(m *Model, cmd tea.Cmd) {
 	var msg tea.Msg
 	select {
 	case msg = <-done:
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(cmdWait):
 		return // a timer (tea.Tick): not needed here
 	}
 	switch msg := msg.(type) {

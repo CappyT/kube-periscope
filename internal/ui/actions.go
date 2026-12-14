@@ -57,6 +57,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isContexts(r) {
 		return m.keys.apply(contextActions(m, row))
 	}
+	if isPlugins(r) {
+		return m.keys.apply(pluginActions(m, row))
+	}
 	ns := row.Namespace
 	need := func(verb string, res kube.Resource, sub string) []kube.Access {
 		return []kube.Access{kube.AccessFor(verb, res, sub, ns)}
@@ -215,6 +218,10 @@ func findAction(m *Model, r kube.Resource, row kube.Row, key string) *action {
 	return nil
 }
 
+// localResource reports whether r is managed on this machine (kubeconfig,
+// plugins): its actions work without a connection.
+func localResource(r kube.Resource) bool { return isContexts(r) || isPlugins(r) }
+
 // denied explains why the user may not run a: read-only mode, or a
 // permission the API server refused; "" when it may run (or when the
 // permission is not known yet: it is asked for in the background).
@@ -278,7 +285,7 @@ func (m *Model) checkPerms() tea.Cmd {
 }
 
 func (m *Model) runAction(a action, r kube.Resource, row kube.Row) tea.Cmd {
-	if m.client == nil && !isContexts(r) {
+	if m.client == nil && !localResource(r) {
 		return nil
 	}
 	if why := m.denied(a); why != "" {

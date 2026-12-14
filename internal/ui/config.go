@@ -220,6 +220,9 @@ var actionIDs = map[string]bool{
 	"history": true, "decode": true, "events": true, "related": true, "copy": true, "delete": true,
 	"switch-context": true, "use-context": true, "context-namespace": true, "rename-context": true,
 	"export-context": true, "delete-context": true, "policy-reports": true, "policy-mode": true,
+	"duplicate-context": true, "edit-kubeconfig": true,
+	"bastion-add": true, "bastion-connect": true, "bastion-stop": true, "bastion-remove": true,
+	"plugin-info": true, "plugin-install": true, "plugin-upgrade": true, "plugin-homepage": true, "plugin-uninstall": true,
 }
 
 func knownCommand(name string) bool {

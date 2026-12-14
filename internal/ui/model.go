@@ -96,7 +96,8 @@ type Model struct {
 	alertmanager *kube.ServiceRef
 	opencost     *kube.ServiceRef
 	linstor      *kube.ServiceRef
-	authed       map[string]bool // contexts whose exec plugin already ran with the terminal
+	authed       map[string]bool         // contexts whose exec plugin already ran with the terminal
+	bastions     map[string]kube.Bastion // contexts behind kubectl-bastion
 
 	state        *savedState
 	stateSaved   string   // last JSON written
@@ -274,9 +275,18 @@ func (m *Model) onConnected(msg connectedMsg) tea.Cmd {
 		if msg.client != nil {
 			m.client = msg.client
 		}
+		m.bastions = m.kc.BastionContexts()
+		name := m.opts.Context
+		if name == "" {
+			_, name, _ = m.kc.Contexts()
+		}
+		if _, ok := m.bastions[name]; ok {
+			return m.setStatus("cannot connect: "+msg.err.Error()+" · behind a bastion: T in Contexts opens the tunnel with the terminal", true)
+		}
 		return m.setStatus("cannot connect: "+msg.err.Error(), true)
 	}
 	m.connErr = nil
+	m.bastions = m.kc.BastionContexts()
 	first := m.client == nil
 	m.client, m.catalog = msg.client, msg.catalog
 	if first {
@@ -317,6 +327,21 @@ func (m *Model) switchContext(name string) tea.Cmd {
 	if m.client != nil && name == m.client.Context {
 		return nil
 	}
+	return m.connectTo(name)
+}
+
+// reconnect connects to the current context again (its kubeconfig entry
+// changed: put behind a bastion, ...). The tabs are restored.
+func (m *Model) reconnect() tea.Cmd {
+	name := m.opts.Context
+	if m.client != nil {
+		name = m.client.Context
+	}
+	delete(m.authed, name) // a new exec plugin may need the terminal
+	return m.connectTo(name)
+}
+
+func (m *Model) connectTo(name string) tea.Cmd {
 	m.saveState() // keep the tabs of the context we leave
 	for _, t := range m.tabs {
 		t.close()
@@ -598,9 +623,12 @@ func (m *Model) pickNamespace() tea.Cmd {
 func (m *Model) pickResource() tea.Cmd {
 	if m.catalog == nil {
 		// not connected: only what works without a cluster
-		m.overlay = newPicker("Go to", []string{"› Switch context", "› Manage contexts (kubeconfig)"}, "", false, func(m *Model, v string) tea.Cmd {
-			if v == "› Switch context" {
+		m.overlay = newPicker("Go to", []string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)"}, "", false, func(m *Model, v string) tea.Cmd {
+			switch v {
+			case "› Switch context":
 				return m.pickContext()
+			case "› kubectl plugins (krew)":
+				return m.openPlugins()
 			}
 			return m.openContexts()
 		})
@@ -617,7 +645,7 @@ func (m *Model) pickResource() tea.Cmd {
 		index[label] = r
 	}
 	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i], items[j]) })
-	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Extensions"}, items...)
+	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Extensions"}, items...)
 	for _, v := range m.extensionViews() {
 		if v.key != "extensions" {
 			items = append(items, "› "+v.label)
@@ -630,6 +658,8 @@ func (m *Model) pickResource() tea.Cmd {
 			return m.pickContext()
 		case "› Manage contexts (kubeconfig)":
 			return m.openContexts()
+		case "› kubectl plugins (krew)":
+			return m.openPlugins()
 		case "› Switch namespace":
 			return m.pickNamespace()
 		case "› Port forwards":
@@ -678,6 +708,8 @@ func (m *Model) openView(key string) tea.Cmd {
 		return m.openOverview()
 	case "contexts":
 		return m.openContexts()
+	case "plugins":
+		return m.openPlugins()
 	}
 	return m.openExtension(key)
 }
@@ -698,6 +730,8 @@ func (m *Model) activeViewKey() string {
 		return "ext-helm"
 	case *contextsTab:
 		return "contexts"
+	case *pluginsTab:
+		return "plugins"
 	}
 	return ""
 }

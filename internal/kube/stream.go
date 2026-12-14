@@ -182,7 +182,16 @@ func (c *Client) PortForward(ns, pod, target string, localPort, remotePort int, 
 	if err != nil {
 		return nil, err
 	}
-	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, "POST", req.URL())
+	spdyDialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, "POST", req.URL())
+	// WebSockets first, as kubectl does: they also go through a SOCKS5
+	// proxy-url (kubectl-bastion), which SPDY does not. Old API servers
+	// without WebSocket port-forwarding get SPDY.
+	dialer := spdyDialer
+	if wsDialer, err := portforward.NewSPDYOverWebsocketDialer(req.URL(), c.Config); err == nil {
+		dialer = portforward.NewFallbackDialer(wsDialer, spdyDialer, func(err error) bool {
+			return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
+		})
+	}
 	f := &Forward{Namespace: ns, Pod: pod, Target: target, RemotePort: remotePort, stop: make(chan struct{})}
 	ready := make(chan struct{})
 	ports := []string{strconv.Itoa(localPort) + ":" + strconv.Itoa(remotePort)}

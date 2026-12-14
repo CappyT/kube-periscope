@@ -22,6 +22,7 @@ const (
 	nodeForwards
 	nodeView     // a built-in view: overview, top, extension dashboards
 	nodeContexts // the kubeconfig contexts
+	nodePlugins  // kubectl plugins and krew
 )
 
 type node struct {
@@ -88,7 +89,7 @@ func (s *sidebar) rebuild() {
 	s.visible = s.visible[:0]
 	if s.catalog == nil {
 		// not connected: the kubeconfig can still be managed
-		s.visible = append(s.visible, node{kind: nodeContexts, label: "Contexts"})
+		s.visible = append(s.visible, node{kind: nodeContexts, label: "Contexts"}, node{kind: nodePlugins, label: "Plugins"})
 		s.cursor = 0
 		return
 	}
@@ -144,7 +145,7 @@ func (s *sidebar) rebuild() {
 	}
 	if !filtered {
 		s.visible = append(s.visible, node{kind: nodeForwards, label: "Port Forwards"},
-			node{kind: nodeContexts, label: "Contexts"})
+			node{kind: nodeContexts, label: "Contexts"}, node{kind: nodePlugins, label: "Plugins"})
 	}
 	// Keep the cursor on the same node when possible.
 	if cur != nil {
@@ -205,6 +206,8 @@ func (s *sidebar) activate(m *Model, newTab bool) tea.Cmd {
 		m.openForwardsTab()
 	case nodeContexts:
 		return m.openContexts()
+	case nodePlugins:
+		return m.openPlugins()
 	case nodeView:
 		return m.openView(n.key)
 	}
@@ -383,6 +386,13 @@ func (s *sidebar) lines(m *Model, w, h int, focused bool) []string {
 				text = styleAccent.Render(label)
 			} else {
 				text = label
+			}
+		case nodePlugins:
+			label := "⧉ Plugins"
+			if _, ok := m.activeTab().(*pluginsTab); ok {
+				text = styleAccent.Render(label)
+			} else {
+				text = styleSection.Render(label)
 			}
 		case nodeContexts:
 			label := "⎈ Contexts"

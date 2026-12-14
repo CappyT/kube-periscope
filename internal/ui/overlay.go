@@ -203,7 +203,7 @@ func (m *Model) openActionMenu(l *listTab, x, y int) tea.Cmd {
 }
 
 func (m *Model) openActionMenuFor(r kube.Resource, row kube.Row, x, y int) tea.Cmd {
-	if m.client == nil && !isContexts(r) {
+	if m.client == nil && !localResource(r) {
 		return nil
 	}
 	mn := &menu{title: strings.ToLower(r.Kind) + "/" + row.Name, atX: x, atY: y}
@@ -466,6 +466,7 @@ var helpText = [][2]string{
 	{"x  ctrl+w", "close tab (middle click works too)"},
 	{"P", "port-forwards"},
 	{"sidebar Contexts", "manage the kubeconfig (also c → Manage contexts)"},
+	{"sidebar Plugins", "kubectl plugins: krew and PATH (I U ctrl+d, i available, u all)"},
 	{"", "Overview, metrics, extensions"},
 	{"sidebar Cluster", "Overview, Top Nodes, Top Pods"},
 	{"sidebar Extensions", "Helm, Flux, cert-manager, CNPG, ESO, KEDA, Kyverno, alerts, OpenCost"},
@@ -500,8 +501,10 @@ var helpText = [][2]string{
 	{"o O  click header", "sort column, reverse"},
 	{"", "Contexts (kubeconfig)"},
 	{"enter u s", "switch to it, make it current, default namespace"},
-	{"R ctrl+d X", "rename, delete (with unused cluster/user), export"},
+	{"R D E", "rename, duplicate (own cluster and user), edit the file"},
+	{"ctrl+d X", "delete (with unused cluster/user), export"},
 	{"i C y", "import a kubeconfig file, clean up unused entries, view"},
+	{"b T t B", "kubectl-bastion: set hops, open / close the tunnel, remove"},
 	{"", "YAML, describe, logs"},
 	{"/ n N", "search, next / previous match"},
 	{"w  ← →", "wrap, scroll sideways"},

@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -140,8 +141,8 @@ func TestRenameAndNamespace(t *testing.T) {
 	if len(k.Backups()) < 3 {
 		t.Errorf("backups = %v", k.Backups())
 	}
-	// file modes are kept
-	if st, _ := os.Stat(b); st.Mode().Perm() != 0o600 {
+	// file modes are kept (Windows has no Unix permissions)
+	if st, _ := os.Stat(b); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v", st.Mode())
 	}
 }
@@ -270,5 +271,60 @@ func TestEditDetectsConcurrentChanges(t *testing.T) {
 	})
 	if !errors.Is(err, ErrKubeconfigChanged) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDuplicateContext(t *testing.T) {
+	k, a, b := twoFiles(t)
+	dir := filepath.Dir(b)
+	// dev's user points to a certificate file relative to b.yaml
+	raw, _ := os.ReadFile(b)
+	os.WriteFile(filepath.Join(dir, "dev.crt"), []byte("x"), 0o600)
+	os.WriteFile(b, []byte(strings.Replace(string(raw), "- name: dev\n  user:\n", "- name: dev\n  user:\n    client-certificate: dev.crt\n", 1)), 0o600)
+
+	if _, err := k.DuplicateContext("dev", "prod"); err == nil {
+		t.Error("duplicating onto an existing name should fail")
+	}
+	res, err := k.DuplicateContext("dev", "dev-edited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res != (DuplicateResult{Context: "dev-edited", Cluster: "dev-edited", User: "dev-edited"}) {
+		t.Errorf("result = %+v", res)
+	}
+	cb, _ := clientcmd.LoadFromFile(b)
+	c := cb.Contexts["dev-edited"]
+	if c == nil || c.Cluster != "dev-edited" || c.AuthInfo != "dev-edited" {
+		t.Fatalf("copy = %+v", c)
+	}
+	if cb.Clusters["dev-edited"].Server != "https://dev:6443" {
+		t.Errorf("cluster copy = %+v", cb.Clusters["dev-edited"])
+	}
+	if got := cb.AuthInfos["dev-edited"].ClientCertificate; got != filepath.Join(dir, "dev.crt") {
+		t.Errorf("certificate path = %q, want it absolute", got)
+	}
+	// the copy is independent: changing it leaves the original alone
+	if err := k.SetContextNamespace("dev-edited", "other"); err != nil {
+		t.Fatal(err)
+	}
+	cs := infos(t, k)
+	if cs["dev"].Namespace != "" || cs["dev-edited"].Namespace != "other" || cs["dev-edited"].File != b {
+		t.Errorf("dev %+v, copy %+v", cs["dev"], cs["dev-edited"])
+	}
+	// names taken by clusters or users get a suffix
+	res, err = k.DuplicateContext("prod", "dev-edited-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Context != "dev-edited-x" {
+		t.Errorf("result = %+v", res)
+	}
+	k.DuplicateContext("prod", "x")
+	ca, _ := clientcmd.LoadFromFile(a)
+	if ca.Contexts["x"] == nil {
+		t.Error("copy of prod not in a.yaml")
+	}
+	if f, _ := k.ContextFile("x"); f != a {
+		t.Errorf("ContextFile = %s", f)
 	}
 }
