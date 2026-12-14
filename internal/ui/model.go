@@ -547,7 +547,11 @@ func (m *Model) pickContext() tea.Cmd {
 	if m.client != nil {
 		cur = m.client.Context
 	}
-	p := newPicker("Switch context", names, cur, false, func(m *Model, v string) tea.Cmd {
+	items := append([]string{manageContexts}, names...)
+	p := newPicker("Switch context", items, cur, false, func(m *Model, v string) tea.Cmd {
+		if v == manageContexts {
+			return m.openContexts()
+		}
 		return m.switchContext(v)
 	})
 	m.overlay = p
@@ -555,6 +559,8 @@ func (m *Model) pickContext() tea.Cmd {
 }
 
 const allNamespaces = "‹all namespaces›"
+
+const manageContexts = "› Manage contexts (kubeconfig)…"
 
 func (m *Model) pickNamespace() tea.Cmd {
 	if m.client == nil {
@@ -591,6 +597,13 @@ func (m *Model) pickNamespace() tea.Cmd {
 // pickResource is the ":" palette: jump to any resource by name.
 func (m *Model) pickResource() tea.Cmd {
 	if m.catalog == nil {
+		// not connected: only what works without a cluster
+		m.overlay = newPicker("Go to", []string{"› Switch context", "› Manage contexts (kubeconfig)"}, "", false, func(m *Model, v string) tea.Cmd {
+			if v == "› Switch context" {
+				return m.pickContext()
+			}
+			return m.openContexts()
+		})
 		return nil
 	}
 	items := []string{}
@@ -604,7 +617,7 @@ func (m *Model) pickResource() tea.Cmd {
 		index[label] = r
 	}
 	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i], items[j]) })
-	items = append([]string{"› Switch context", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Extensions"}, items...)
+	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Extensions"}, items...)
 	for _, v := range m.extensionViews() {
 		if v.key != "extensions" {
 			items = append(items, "› "+v.label)
@@ -615,6 +628,8 @@ func (m *Model) pickResource() tea.Cmd {
 		switch v {
 		case "› Switch context":
 			return m.pickContext()
+		case "› Manage contexts (kubeconfig)":
+			return m.openContexts()
 		case "› Switch namespace":
 			return m.pickNamespace()
 		case "› Port forwards":
@@ -661,6 +676,8 @@ func (m *Model) openView(key string) tea.Cmd {
 		return m.openTop(false, "")
 	case "overview":
 		return m.openOverview()
+	case "contexts":
+		return m.openContexts()
 	}
 	return m.openExtension(key)
 }
@@ -679,6 +696,8 @@ func (m *Model) activeViewKey() string {
 		return t.dashKey
 	case *helmTab:
 		return "ext-helm"
+	case *contextsTab:
+		return "contexts"
 	}
 	return ""
 }

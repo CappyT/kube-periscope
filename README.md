@@ -137,6 +137,17 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   - **Actions runners** (Actions Runner Controller): scale sets with their
     limits, runners and the job each one is running, failed runners.
   - **KEDA**: ScaledObjects and ScaledJobs, active/paused, pause and resume.
+  - **Kyverno**: policies (ClusterPolicy, Policy and the CEL policies of
+    `policies.kyverno.io`) with their mode (Audit, Enforce or both), rules
+    and readiness; the Kyverno controllers; policy report results
+    (`wgpolicyk8s.io` or `openreports.io`): totals, the policies with
+    violations, violations by namespace and every failing resource with the
+    rule's message; policy exceptions; generate/mutate update requests that
+    failed. `K` on any object shows the results about it; `F` on a policy
+    switches it between Audit and Enforce (with a confirmation); a result
+    opens a menu to describe the resource, open the policy or create a
+    PolicyException for it in the editor. When Kyverno refuses an edit, the
+    editor lists the policy rules that blocked it.
   - **Prometheus alerts**: firing alerts from Alertmanager by severity.
   - **OpenCost**: cost by namespace, controller, pod or node over 1, 7 or
     30 days.
@@ -162,6 +173,21 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   (SelfSubjectAccessReview, cached per connection) and disables the actions
   you are not allowed to run, with the reason, instead of failing after the
   confirmation.
+- **Kubeconfig manager** (sidebar *Contexts*, or `c` → *Manage contexts*):
+  every context with its cluster, server, user, authentication, default
+  namespace and file, and what is wrong with it (missing cluster or user,
+  expired or expiring client certificate, exec plugin not installed).
+  Switch to a context, make it the kubeconfig's current one, set its default
+  namespace, rename it, delete it (with its cluster and user when nothing
+  else uses them), export it as a self-contained file, import the contexts
+  of another kubeconfig (names already taken get a suffix, identical
+  clusters and users are reused, certificate files are embedded), and remove
+  the clusters and users no context uses. It works without a connection, so
+  a broken context can be fixed from Periscope. With `KUBECONFIG=a:b:c`
+  every change goes to the file the entry comes from; each file is backed up
+  first (`<file>.kscope-<time>.bak`, the last 10 are kept), and a change is
+  refused if the file was modified meanwhile. Comments in the file are not
+  kept, as with `kubectl config`. Credentials are never shown.
 - **Configuration** (`~/.config/kscope/config.yaml`): color theme (`default`,
   `light`, `mono`, or any color overridden), key bindings, the images used
   for debugging; see [Configuration](#configuration).
@@ -235,12 +261,14 @@ Press `?` inside Periscope for the full list.
 | Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
 | Nodes | `C`/`U` cordon/uncordon · `D` drain · `s` root shell on the node · `T` top pods |
 | CronJobs, Secrets | cronjob: `t` run now · `S`/`U` suspend/resume · secret: `D` decoded data (`s` shows/hides the values) |
+| Kyverno | `K` on any object: its policy results · `F` on a policy: Audit ⇄ Enforce |
 | Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
 | Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` show the diff and apply · `:w!` apply · `:diff` diff only · `:check` dry run · `"+y` yank to the clipboard · `:clip` copy the last yank · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
 | Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · `ctrl+y` copy (the matching lines while searching) |
 | Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
 | Related objects | `enter` open · `r` the relations of the selected object · `a` actions · `R` reload |
+| Contexts (kubeconfig) | `enter` switch to it · `u` make current · `s` default namespace · `R` rename · `ctrl+d` delete · `X` export · `i` import · `C` clean up · `y` view (redacted) |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
 
 ## Configuration
@@ -278,7 +306,9 @@ Actions on objects: `describe`, `yaml`, `edit`, `edit-external`, `duplicate`,
 `events`, `related`, `copy`, `scale`, `restart`, `history`, `cordon`,
 `uncordon`, `drain`, `node-shell`, `trigger`, `suspend`, `resume`,
 `reconcile`, `sync`, `backup`, `decode`, `vm-start`, `vm-stop`,
-`vm-restart`.
+`vm-restart`; in the contexts view: `switch-context`, `use-context`,
+`context-namespace`, `rename-context`, `export-context`, `delete-context`;
+Kyverno: `policy-reports`, `policy-mode`.
 
 ## Building
 

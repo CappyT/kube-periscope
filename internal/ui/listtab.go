@@ -466,6 +466,13 @@ func (l *listTab) hints(m *Model) []string {
 // status color of a row, by its Status/Ready columns.
 func (l *listTab) rowStyle(r kube.Row) (lipgloss.Style, bool) {
 	var status, ready, typ string
+	if isContexts(l.res) {
+		for i, c := range l.table.Columns {
+			if c.Name == "Status" && i < len(r.Cells) {
+				return contextStyle(r.Cells[i])
+			}
+		}
+	}
 	for i, c := range l.table.Columns {
 		if i >= len(r.Cells) {
 			break

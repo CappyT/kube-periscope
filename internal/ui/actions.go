@@ -54,6 +54,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isHelm(r) {
 		return helmActions(m, row)
 	}
+	if isContexts(r) {
+		return m.keys.apply(contextActions(m, row))
+	}
 	ns := row.Namespace
 	need := func(verb string, res kube.Resource, sub string) []kube.Access {
 		return []kube.Access{kube.AccessFor(verb, res, sub, ns)}
@@ -85,6 +88,12 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 		action{id: "events", keys: []string{"v"}, label: "Events", need: need("list", eventsResource, ""), run: (*Model).openEvents},
 		action{id: "related", keys: []string{"r"}, label: "Related objects", run: (*Model).openRelated},
 	)
+	if hasPolicyReports(m.catalog) && !isKyvernoPolicy(r) && !r.Is("", "events") {
+		as = append(as, action{id: "policy-reports", keys: []string{"K"}, label: "Policy results (Kyverno)", run: (*Model).openPolicyResults})
+	}
+	if isKyvernoPolicy(r) {
+		as = append(as, action{id: "policy-mode", keys: []string{"F"}, label: "Switch Audit ⇄ Enforce…", write: true, need: patch, run: (*Model).togglePolicyMode})
+	}
 	if hasMetrics(r) {
 		as = append(as, action{id: "metrics", keys: []string{"M"}, label: "Metrics", hint: true, run: (*Model).openMetrics})
 	}
@@ -269,7 +278,7 @@ func (m *Model) checkPerms() tea.Cmd {
 }
 
 func (m *Model) runAction(a action, r kube.Resource, row kube.Row) tea.Cmd {
-	if m.client == nil {
+	if m.client == nil && !isContexts(r) {
 		return nil
 	}
 	if why := m.denied(a); why != "" {

@@ -203,7 +203,7 @@ func (m *Model) openActionMenu(l *listTab, x, y int) tea.Cmd {
 }
 
 func (m *Model) openActionMenuFor(r kube.Resource, row kube.Row, x, y int) tea.Cmd {
-	if m.client == nil {
+	if m.client == nil && !isContexts(r) {
 		return nil
 	}
 	mn := &menu{title: strings.ToLower(r.Kind) + "/" + row.Name, atX: x, atY: y}
@@ -465,9 +465,10 @@ var helpText = [][2]string{
 	{"[ ]  ctrl+←/→", "previous / next tab"},
 	{"x  ctrl+w", "close tab (middle click works too)"},
 	{"P", "port-forwards"},
+	{"sidebar Contexts", "manage the kubeconfig (also c → Manage contexts)"},
 	{"", "Overview, metrics, extensions"},
 	{"sidebar Cluster", "Overview, Top Nodes, Top Pods"},
-	{"sidebar Extensions", "Helm, Flux, cert-manager, CNPG, ESO, KEDA, alerts, OpenCost"},
+	{"sidebar Extensions", "Helm, Flux, cert-manager, CNPG, ESO, KEDA, Kyverno, alerts, OpenCost"},
 	{"M", "metrics charts of a pod, workload or node"},
 	{"T", "on a node: top pods of the node"},
 	{"- +  ← →", "metrics: shorter / longer time range"},
@@ -493,9 +494,14 @@ var helpText = [][2]string{
 	{"ctrl+y", "copy the name (in views: the text, or the lines matching /)"},
 	{"C U D s", "node: cordon, uncordon, drain, root shell on the node"},
 	{"t S U", "cronjob: run now, suspend, resume"},
+	{"K F", "Kyverno: policy results of any object, policy Audit ⇄ Enforce"},
 	{"D", "secret: decoded data (s shows / hides the values)"},
 	{"/  w  ← →", "filter, wide columns, scroll sideways"},
 	{"o O  click header", "sort column, reverse"},
+	{"", "Contexts (kubeconfig)"},
+	{"enter u s", "switch to it, make it current, default namespace"},
+	{"R ctrl+d X", "rename, delete (with unused cluster/user), export"},
+	{"i C y", "import a kubeconfig file, clean up unused entries, view"},
 	{"", "YAML, describe, logs"},
 	{"/ n N", "search, next / previous match"},
 	{"w  ← →", "wrap, scroll sideways"},

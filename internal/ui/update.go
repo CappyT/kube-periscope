@@ -60,6 +60,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.loaded(msg.text, msg.err)
 		}
 		return m, nil
+	case contextsTickMsg:
+		if t, ok := m.tabByID(msg.tab).(*contextsTab); ok {
+			if m.overlay == nil && !t.filtering {
+				t.reload(m)
+			}
+			return m, t.tick()
+		}
+		return m, nil
 	case secretMsg:
 		if t, ok := m.tabByID(msg.tab).(*secretTab); ok {
 			t.loaded(msg)

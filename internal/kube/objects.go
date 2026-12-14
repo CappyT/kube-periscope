@@ -336,6 +336,15 @@ func (c *Client) MergePatch(ctx context.Context, r Resource, ns, name string, pa
 	return err
 }
 
+// Patch applies a patch of any type (JSON patch, merge, strategic merge).
+func (c *Client) Patch(ctx context.Context, r Resource, ns, name string, pt types.PatchType, patch []byte) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	_, err := c.ri(r, ns).Patch(ctx, name, pt, patch, metav1.PatchOptions{FieldManager: "kscope"})
+	return err
+}
+
 // List lists the objects of a resource as unstructured data.
 func (c *Client) List(ctx context.Context, r Resource, ns string) ([]unstructured.Unstructured, error) {
 	var l *unstructured.UnstructuredList

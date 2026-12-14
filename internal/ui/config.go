@@ -218,6 +218,8 @@ var actionIDs = map[string]bool{
 	"edit-external": true, "duplicate": true, "scale": true, "restart": true, "cordon": true,
 	"uncordon": true, "drain": true, "node-shell": true, "debug": true, "trigger": true,
 	"history": true, "decode": true, "events": true, "related": true, "copy": true, "delete": true,
+	"switch-context": true, "use-context": true, "context-namespace": true, "rename-context": true,
+	"export-context": true, "delete-context": true, "policy-reports": true, "policy-mode": true,
 }
 
 func knownCommand(name string) bool {

@@ -38,6 +38,7 @@ var extensions = []extension{
 	{"ext-fail8ban", "fail8ban", "ban targets, sources, detections, log inputs, what needs attention", "fail8ban.io"},
 	{"ext-linstor", "LINSTOR", "Piraeus/LINSTOR nodes, storage pools, DRBD replicas, volume snapshots", ""},
 	{"ext-keda", "KEDA", "ScaledObjects and ScaledJobs, pause and resume", "keda.sh"},
+	{"ext-kyverno", "Kyverno", "policies, Audit/Enforce, policy report violations, exceptions", "kyverno.io"},
 	{"ext-alerts", "Prometheus alerts", "firing alerts from Alertmanager", ""},
 	{"ext-opencost", "OpenCost", "costs by namespace, workload or pod", ""},
 }
@@ -143,6 +144,8 @@ func (m *Model) openExtension(key string) tea.Cmd {
 		return m.openDash(key, "LINSTOR", loadLinstor(m.linstor), nil, nil)
 	case "ext-keda":
 		return m.openDash(key, "KEDA", loadKEDA, nil, nil)
+	case "ext-kyverno":
+		return m.openDash(key, "Kyverno", loadKyverno, nil, nil)
 	case "ext-alerts":
 		if m.alertmanager == nil {
 			return m.setStatus("no Alertmanager service found", true)

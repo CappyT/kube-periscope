@@ -1,0 +1,362 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/dedo1911/kube-periscope/internal/kube"
+)
+
+// contextsRes is a pseudo-resource so that the kubeconfig contexts can use
+// the list view (sorting, filter, mouse, actions menu).
+var contextsRes = kube.Resource{Group: "kscope", Version: "v1", Name: "contexts", Kind: "Context"}
+
+func isContexts(r kube.Resource) bool {
+	return r.Group == contextsRes.Group && r.Name == contextsRes.Name
+}
+
+type contextsTickMsg struct{ tab int }
+
+// contextsTab manages the kubeconfig: the contexts with their cluster,
+// user, namespace, file and problems; switch, make current, set the
+// namespace, rename, delete, import, export, clean up. It works without a
+// connection to a cluster.
+type contextsTab struct {
+	*listTab
+	infos map[string]kube.ContextInfo
+	files []string
+}
+
+func (m *Model) openContexts() tea.Cmd {
+	for i, t := range m.tabs {
+		if ct, ok := t.(*contextsTab); ok {
+			m.active, m.focus = i, focusMain
+			ct.reload(m)
+			return nil
+		}
+	}
+	l := newListTabNoWatch(m, contextsRes)
+	ct := &contextsTab{listTab: l}
+	l.extra = []button{
+		{label: "import…", act: func(m *Model) tea.Cmd { return ct.askImport(m) }},
+		{label: "clean up…", act: func(m *Model) tea.Cmd { return ct.askCleanup(m) }},
+	}
+	m.applySavedSort("contexts", l)
+	m.addTab(ct)
+	ct.reload(m)
+	return ct.tick()
+}
+
+func (t *contextsTab) tick() tea.Cmd {
+	id := t.tabID
+	return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return contextsTickMsg{tab: id} })
+}
+
+// reload reads the kubeconfig again (it is local: done at once).
+func (t *contextsTab) reload(m *Model) {
+	infos, err := m.kc.ContextInfos()
+	t.files = m.kc.Files()
+	t.infos = map[string]kube.ContextInfo{}
+	connected := ""
+	if m.client != nil {
+		connected = m.client.Context
+	}
+	tb := &kube.Table{Columns: []kube.Column{{Name: "Current"}, {Name: "Name"}, {Name: "Cluster"}, {Name: "Server"},
+		{Name: "User"}, {Name: "Auth", Priority: 1}, {Name: "Namespace"}, {Name: "Status"}, {Name: "File", Priority: 1}}}
+	for _, ci := range infos {
+		t.infos[ci.Name] = ci
+		cur := ""
+		switch {
+		case ci.Name == connected && ci.Current:
+			cur = "● ✓"
+		case ci.Name == connected:
+			cur = "●"
+		case ci.Current:
+			cur = "✓"
+		}
+		tb.Rows = append(tb.Rows, kube.Row{Name: ci.Name, Cells: []string{cur, ci.Name, ci.Cluster, ci.Server, ci.User,
+			ci.Auth, ci.Namespace, ci.Status(), t.shortFile(ci.File)}})
+	}
+	t.apply(kube.Update{Table: tb, Err: err})
+}
+
+// shortFile names a kubeconfig file briefly: its base name, unless several
+// files have the same one.
+func (t *contextsTab) shortFile(f string) string {
+	if f == "" {
+		return ""
+	}
+	base := filepath.Base(f)
+	n := 0
+	for _, o := range t.files {
+		if filepath.Base(o) == base {
+			n++
+		}
+	}
+	if n > 1 {
+		return f
+	}
+	return base
+}
+
+func (t *contextsTab) title() string { return "Contexts" }
+
+func (t *contextsTab) boxTitle(m *Model) string {
+	s := "Contexts · kubeconfig"
+	if len(t.files) > 1 {
+		s += fmt.Sprintf(" (%d files)", len(t.files))
+	}
+	if t.table != nil {
+		s += fmt.Sprintf(" · %d", len(t.rows))
+	}
+	return s
+}
+
+func (t *contextsTab) close() {}
+
+func (t *contextsTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
+	if !t.filtering {
+		switch k.String() {
+		case "r", "ctrl+r":
+			t.reload(m)
+			return true, m.setStatus("kubeconfig reloaded", false)
+		case "i":
+			return true, t.askImport(m)
+		case "C":
+			return true, t.askCleanup(m)
+		case "N":
+			return true, t.askImport(m)
+		}
+	}
+	return t.listTab.key(m, k)
+}
+
+func (t *contextsTab) hints(m *Model) []string {
+	if t.filtering {
+		return t.listTab.hints(m)
+	}
+	return []string{keyHint("⏎", "switch"), keyHint("u", "make current"), keyHint("s", "namespace"), keyHint("R", "rename"),
+		keyHint("ctrl+d", "delete"), keyHint("i", "import"), keyHint("X", "export"), keyHint("C", "clean up"),
+		keyHint("y", "view"), keyHint("a", "actions")}
+}
+
+// contextStyle colors a row by its status.
+func contextStyle(status string) (lipgloss.Style, bool) {
+	switch {
+	case status == "ok" || status == "":
+		return lipgloss.Style{}, false
+	case strings.HasPrefix(status, "cert expires"):
+		return styleWarn, true
+	}
+	return styleErr, true
+}
+
+// ---- actions ----------------------------------------------------------------------
+
+func contextActions(m *Model, row kube.Row) []action {
+	return []action{
+		{id: "switch-context", keys: []string{"enter"}, label: "Switch to it", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			return m.switchContext(row.Name)
+		}},
+		{id: "use-context", keys: []string{"u"}, label: "Make current (kubeconfig)", hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			return m.kubeconfigEdit("current context: "+row.Name, func() error { return m.kc.SetCurrentContext(row.Name) })
+		}},
+		{id: "context-namespace", keys: []string{"s"}, label: "Default namespace…", run: (*Model).askContextNamespace},
+		{id: "rename-context", keys: []string{"R"}, label: "Rename…", run: (*Model).askRenameContext},
+		{id: "yaml", keys: []string{"y", "d"}, label: "View (credentials redacted)", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			kc, name := m.kc, row.Name
+			return m.openCustomText("context "+name, "KUBECONFIG", func(context.Context) (string, error) { return kc.ContextYAML(name) })
+		}},
+		{id: "export-context", keys: []string{"X"}, label: "Export to a file…", run: (*Model).askExportContext},
+		{id: "copy", keys: []string{"ctrl+y"}, label: "Copy name", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			return m.copyText(row.Name, "name "+row.Name)
+		}},
+		{id: "delete-context", keys: []string{"ctrl+d", "delete"}, label: "Delete…", run: (*Model).askDeleteContext},
+	}
+}
+
+func (m *Model) contextsTab() *contextsTab {
+	for _, t := range m.tabs {
+		if ct, ok := t.(*contextsTab); ok {
+			return ct
+		}
+	}
+	return nil
+}
+
+// kubeconfigEdit runs a change of the kubeconfig, then refreshes the view.
+func (m *Model) kubeconfigEdit(done string, fn func() error) tea.Cmd {
+	err := fn()
+	if ct := m.contextsTab(); ct != nil {
+		ct.reload(m)
+	}
+	if err != nil {
+		return m.setStatus("kubeconfig: "+err.Error(), true)
+	}
+	return m.setStatus(done+" (backup kept next to the file)", false)
+}
+
+func (m *Model) askContextNamespace(r kube.Resource, row kube.Row) tea.Cmd {
+	cur := ""
+	if ct := m.contextsTab(); ct != nil {
+		cur = ct.infos[row.Name].Namespace
+	}
+	m.overlay = newPrompt("Default namespace of context "+row.Name+" (empty: none):", cur, func(m *Model, v string) tea.Cmd {
+		v = strings.TrimSpace(v)
+		return m.kubeconfigEdit("namespace of "+row.Name+": "+orDefault(v, "none"), func() error {
+			return m.kc.SetContextNamespace(row.Name, v)
+		})
+	})
+	return nil
+}
+
+func (m *Model) askRenameContext(r kube.Resource, row kube.Row) tea.Cmd {
+	old := row.Name
+	m.overlay = newPrompt("Rename context "+old+" to:", old, func(m *Model, v string) tea.Cmd {
+		v = strings.TrimSpace(v)
+		if v == old {
+			return nil
+		}
+		cmd := m.kubeconfigEdit("context "+old+" renamed to "+v, func() error { return m.kc.RenameContext(old, v) })
+		m.contextRenamed(old, v)
+		return cmd
+	})
+	return nil
+}
+
+// contextRenamed keeps the session in step when the connected context (or
+// a remembered one) is renamed.
+func (m *Model) contextRenamed(old, name string) {
+	if names, _, err := m.kc.Contexts(); err != nil || !containsString(names, name) {
+		return // the rename failed
+	}
+	if m.client != nil && m.client.Context == old {
+		m.client.Context = name
+	}
+	if m.opts.Context == old {
+		m.opts.Context = name
+	}
+	if m.state != nil {
+		if cs, ok := m.state.Contexts[old]; ok {
+			m.state.Contexts[name] = cs
+			delete(m.state.Contexts, old)
+		}
+		if m.state.Context == old {
+			m.state.Context = name
+		}
+	}
+	if ct := m.contextsTab(); ct != nil {
+		ct.reload(m)
+	}
+}
+
+func containsString(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) askDeleteContext(r kube.Resource, row kube.Row) tea.Cmd {
+	name := row.Name
+	msg := "Delete context " + name + " from the kubeconfig?\nIts cluster and user are removed too when no other context uses them. A backup of the file is kept."
+	if m.client != nil && m.client.Context == name {
+		msg += "\nPeriscope stays connected to it until you switch."
+	}
+	m.overlay = newConfirm(msg, "Delete", func(m *Model) tea.Cmd {
+		var removed []string
+		cmd := m.kubeconfigEdit("", func() error {
+			var err error
+			removed, err = m.kc.DeleteContext(name)
+			return err
+		})
+		if len(removed) > 0 && !m.statusErr {
+			return m.setStatus("removed "+joinComma(removed)+" (backup kept next to the file)", false)
+		}
+		return cmd
+	})
+	return nil
+}
+
+func (m *Model) askExportContext(r kube.Resource, row kube.Row) tea.Cmd {
+	def := row.Name + ".kubeconfig"
+	m.overlay = newPrompt("Export context "+row.Name+" (self-contained, with its credentials) to:", def, func(m *Model, v string) tea.Cmd {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return m.setStatus("no file name given", true)
+		}
+		if err := m.kc.ExportContext(row.Name, expandHome(v)); err != nil {
+			return m.setStatus("export: "+err.Error(), true)
+		}
+		return m.setStatus("context "+row.Name+" exported to "+v+" (it holds credentials: keep it safe)", false)
+	})
+	return nil
+}
+
+func (t *contextsTab) askImport(m *Model) tea.Cmd {
+	target := m.kc.DefaultFile()
+	m.overlay = newPrompt("Import the contexts of a kubeconfig file into "+target+":", "", func(m *Model, v string) tea.Cmd {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return m.setStatus("no file given", true)
+		}
+		var res kube.ImportResult
+		cmd := m.kubeconfigEdit("", func() error {
+			var err error
+			res, err = m.kc.Import(expandHome(v))
+			return err
+		})
+		if m.statusErr {
+			return cmd
+		}
+		msg := "imported " + joinComma(res.Contexts)
+		if len(res.Renamed) > 0 {
+			msg += " · renamed: " + strings.Join(res.Renamed, ", ")
+		}
+		return m.setStatus(msg, false)
+	})
+	return nil
+}
+
+func (t *contextsTab) askCleanup(m *Model) tea.Cmd {
+	orph, err := m.kc.Orphans()
+	if err != nil {
+		return m.setStatus("kubeconfig: "+err.Error(), true)
+	}
+	if len(orph) == 0 {
+		return m.setStatus("nothing to clean up: every cluster and user is used by a context", false)
+	}
+	var broken []string
+	for _, ci := range t.infos {
+		for _, p := range ci.Problems {
+			if strings.HasPrefix(p, "missing ") {
+				broken = append(broken, ci.Name+" ("+p+")")
+			}
+		}
+	}
+	msg := "Remove the clusters and users no context uses?\n  • " + strings.Join(orph, "\n  • ")
+	if len(broken) > 0 {
+		msg += "\n\nContexts pointing to missing entries (delete them yourself if unneeded):\n  • " + strings.Join(broken, "\n  • ")
+	}
+	m.overlay = newConfirm(msg, "Remove", func(m *Model) tea.Cmd {
+		var removed []string
+		cmd := m.kubeconfigEdit("", func() error {
+			var err error
+			removed, err = m.kc.RemoveOrphans()
+			return err
+		})
+		if m.statusErr {
+			return cmd
+		}
+		return m.setStatus("removed "+joinComma(removed)+" (backup kept next to the file)", false)
+	})
+	return nil
+}

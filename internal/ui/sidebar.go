@@ -20,7 +20,8 @@ const (
 	nodeGroup
 	nodeItem
 	nodeForwards
-	nodeView // a built-in view: overview, top, extension dashboards
+	nodeView     // a built-in view: overview, top, extension dashboards
+	nodeContexts // the kubeconfig contexts
 )
 
 type node struct {
@@ -58,6 +59,7 @@ func (s *sidebar) init() {
 	ti.PromptStyle = styleAccent
 	ti.PlaceholderStyle = styleDim
 	s.filter = ti
+	s.rebuild()
 }
 
 func (s *sidebar) setCatalog(c *kube.Catalog) {
@@ -85,6 +87,9 @@ func (s *sidebar) rebuild() {
 	}
 	s.visible = s.visible[:0]
 	if s.catalog == nil {
+		// not connected: the kubeconfig can still be managed
+		s.visible = append(s.visible, node{kind: nodeContexts, label: "Contexts"})
+		s.cursor = 0
 		return
 	}
 	terms := strings.Fields(strings.ToLower(s.filter.Value()))
@@ -138,7 +143,8 @@ func (s *sidebar) rebuild() {
 		}
 	}
 	if !filtered {
-		s.visible = append(s.visible, node{kind: nodeForwards, label: "Port Forwards"})
+		s.visible = append(s.visible, node{kind: nodeForwards, label: "Port Forwards"},
+			node{kind: nodeContexts, label: "Contexts"})
 	}
 	// Keep the cursor on the same node when possible.
 	if cur != nil {
@@ -197,6 +203,8 @@ func (s *sidebar) activate(m *Model, newTab bool) tea.Cmd {
 		m.openList(n.res, newTab)
 	case nodeForwards:
 		m.openForwardsTab()
+	case nodeContexts:
+		return m.openContexts()
 	case nodeView:
 		return m.openView(n.key)
 	}
@@ -333,7 +341,8 @@ func (s *sidebar) lines(m *Model, w, h int, focused bool) []string {
 		case m.connecting:
 			out = append(out, styleDim.Render(" connecting…"))
 		case m.connErr != nil:
-			out = append(out, styleErr.Render(" not connected"), styleDim.Render(" c: switch context"), styleDim.Render(" ctrl+r: retry"))
+			out = append(out, styleErr.Render(" not connected"), styleDim.Render(" c: switch context"),
+				styleDim.Render(" ⏎: manage the kubeconfig"), styleDim.Render(" ctrl+r: retry"))
 		}
 		return out
 	}
@@ -374,6 +383,13 @@ func (s *sidebar) lines(m *Model, w, h int, focused bool) []string {
 				text = styleAccent.Render(label)
 			} else {
 				text = label
+			}
+		case nodeContexts:
+			label := "⎈ Contexts"
+			if _, ok := m.activeTab().(*contextsTab); ok {
+				text = styleAccent.Render(label)
+			} else {
+				text = styleSection.Render(label)
 			}
 		case nodeForwards:
 			label := "⇄ Port Forwards"

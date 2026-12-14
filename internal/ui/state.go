@@ -109,6 +109,8 @@ func sortKey(t tab) string {
 		return "top-pods"
 	case *helmTab:
 		return "helm"
+	case *contextsTab:
+		return "contexts"
 	case *listTab:
 		return "list:" + t.res.ID()
 	}
@@ -132,6 +134,8 @@ func listOf(t tab) *listTab {
 	case *topTab:
 		return t.listTab
 	case *helmTab:
+		return t.listTab
+	case *contextsTab:
 		return t.listTab
 	}
 	return nil
@@ -163,7 +167,12 @@ func (m *Model) snapshot() {
 		case *helmTab:
 			st.View = "ext-helm"
 		case *dashTab:
+			if strings.HasPrefix(t.dashKey, "kyverno-obj:") {
+				continue // the results of one object
+			}
 			st.View = t.dashKey
+		case *contextsTab:
+			st.View = "contexts"
 		default:
 			continue // logs, shells, describe, YAML, port-forwards are not restored
 		}

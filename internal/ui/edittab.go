@@ -529,6 +529,9 @@ func (m *Model) onEditSaved(msg editSavedMsg) tea.Cmd {
 	t.saving = false
 	if msg.err != nil {
 		t.diag, t.diagOK = errorLines(msg.err.Error()), false
+		if lines, ok := kube.KyvernoDenial(msg.err.Error()); ok {
+			t.diag = lines
+		}
 		if strings.Contains(msg.err.Error(), "has been modified") {
 			t.diag = append(t.diag, "The object changed on the server: :e! reloads it (your changes are lost; u undoes the reload).")
 		}
