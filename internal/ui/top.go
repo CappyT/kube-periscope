@@ -70,6 +70,7 @@ func (m *Model) openTop(nodes bool, node string) tea.Cmd {
 	l := newListTabNoWatch(m, res)
 	tt := &topTab{listTab: l, nodes: nodes, node: node, sampler: metrics.NewPodSampler()}
 	l.sortCol, l.desc = "CPU", true
+	m.applySavedSort(sortKey(tt), l)
 	l.extra = []button{}
 	if !nodes {
 		l.extra = append(l.extra, button{label: "node: " + orDefault(node, "all") + " ▾", on: true, act: func(m *Model) tea.Cmd { return tt.pickNode(m) }})

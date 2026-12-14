@@ -6,6 +6,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ type Options struct {
 	ReadOnly      bool
 	Mouse         bool
 	Version       string
+	StatePath     string // session state file; "" keeps nothing
 }
 
 // Messages.
@@ -89,6 +91,10 @@ type Model struct {
 	linstor      *kube.ServiceRef
 	authed       map[string]bool // contexts whose exec plugin already ran with the terminal
 
+	state        *savedState
+	stateSaved   string   // last JSON written
+	pendingViews []string // restored views waiting for their service (Alertmanager, OpenCost)
+
 	forwards []*kube.Forward
 	nextPF   int
 
@@ -128,6 +134,12 @@ func New(opts Options) *Model {
 		dirty:       make(chan struct{}, 1),
 	}
 	m.sidebar.init()
+	m.state = loadState(opts.StatePath)
+	if m.opts.Context == "" && m.state.Context != "" {
+		if names, _, err := m.kc.Contexts(); err == nil && slices.Contains(names, m.state.Context) {
+			m.opts.Context = m.state.Context
+		}
+	}
 	return m
 }
 
@@ -261,17 +273,25 @@ func (m *Model) onConnected(msg connectedMsg) tea.Cmd {
 		case m.opts.Namespace != "":
 			m.ns = m.opts.Namespace
 		default:
-			m.ns = m.kc.DefaultNamespace(m.client.Context)
+			if ns, ok := m.savedNamespace(m.client.Context); ok {
+				m.ns = ns
+			} else {
+				m.ns = m.kc.DefaultNamespace(m.client.Context)
+			}
 		}
 	}
 	m.sidebar.setCatalog(m.catalog)
 	m.sidebar.setExtensions(m.extensionViews())
+	var restore tea.Cmd
 	if len(m.tabs) == 0 {
-		if r, ok := m.catalog.Find("pods"); ok {
-			m.openList(r, false)
+		var ok bool
+		if ok, restore = m.restoreTabs(m.client.Context); !ok {
+			if r, ok := m.catalog.Find("pods"); ok {
+				m.openList(r, false)
+			}
 		}
 	}
-	return tea.Batch(m.detectServices(), m.setStatus("connected to "+m.client.Context, false))
+	return tea.Batch(restore, m.detectServices(), m.setStatus("connected to "+m.client.Context, false))
 }
 
 // switchContext closes everything and connects to another context.
@@ -279,6 +299,7 @@ func (m *Model) switchContext(name string) tea.Cmd {
 	if m.client != nil && name == m.client.Context {
 		return nil
 	}
+	m.saveState() // keep the tabs of the context we leave
 	for _, t := range m.tabs {
 		t.close()
 	}
@@ -290,7 +311,11 @@ func (m *Model) switchContext(name string) tea.Cmd {
 	m.sidebar.setCatalog(nil)
 	m.connecting = true
 	m.opts.Context = name
+	m.pendingViews = nil
 	m.ns = m.kc.DefaultNamespace(name)
+	if ns, ok := m.savedNamespace(name); ok {
+		m.ns = ns
+	}
 	m.opts.Namespace, m.opts.AllNamespaces = "", false
 	return m.connectCmd(name)
 }
@@ -456,6 +481,7 @@ func (m *Model) quit() tea.Cmd {
 	}
 	pfs := m.activeForwards()
 	doQuit := func(m *Model) tea.Cmd {
+		m.saveState()
 		for _, t := range m.tabs {
 			t.close()
 		}

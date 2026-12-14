@@ -47,6 +47,7 @@ func (m *Model) openHelm() tea.Cmd {
 	}
 	l := newListTabNoWatch(m, helmRes)
 	ht := &helmTab{listTab: l}
+	m.applySavedSort("helm", l)
 	m.addTab(ht)
 	return ht.fetch(m)
 }

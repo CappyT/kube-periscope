@@ -26,6 +26,7 @@ func main() {
 	flag.StringVar(&opts.Kubeconfig, "kubeconfig", "", "kubeconfig file (default: $KUBECONFIG or ~/.kube/config)")
 	flag.BoolVar(&opts.ReadOnly, "read-only", false, "disable every action that changes the cluster (edit, delete, scale, restart, shell, cordon)")
 	noMouse := flag.Bool("no-mouse", false, "disable mouse support (keeps the terminal's native text selection)")
+	noState := flag.Bool("no-state", false, "do not restore or save the last context, namespace, tabs and sort orders")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Periscope %s: a terminal UI for Kubernetes\n\nUsage: kscope [flags]\n\n", version)
@@ -38,6 +39,9 @@ func main() {
 		return
 	}
 	opts.Mouse = !*noMouse
+	if !*noState {
+		opts.StatePath = ui.StatePath()
+	}
 	opts.Version = version
 
 	// client-go logs to stderr, which would corrupt the screen.

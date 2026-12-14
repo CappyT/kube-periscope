@@ -15,6 +15,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dirtyMsg:
 		return m, waitDirty(m.dirty)
 	case tickMsg:
+		m.saveState()
 		return m, tick() // redraw ages and port-forward states
 	case clearStatusMsg:
 		if msg.seq == m.statusSeq {
@@ -53,6 +54,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.client == m.client {
 			m.alertmanager, m.opencost, m.linstor = msg.alertmanager, msg.opencost, msg.linstor
 			m.sidebar.setExtensions(m.extensionViews())
+			return m, m.openPendingViews()
 		}
 		return m, nil
 	case dashMsg:

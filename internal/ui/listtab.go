@@ -72,6 +72,7 @@ func newListTab(m *Model, r kube.Resource) *listTab {
 	if r.Is("", "events") {
 		l.sortCol, l.desc = "Last Seen", false
 	}
+	m.applySavedSort("list:"+r.ID(), l)
 	l.retarget(m, m.ns)
 	return l
 }
