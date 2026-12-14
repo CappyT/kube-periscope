@@ -2,6 +2,8 @@ package ui
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -431,5 +433,68 @@ func TestEventsTab(t *testing.T) {
 	m.setNamespace("other")
 	if l.ns != "default" {
 		t.Errorf("the events of one object followed the namespace: %s", l.ns)
+	}
+}
+
+func TestCleanLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain": "plain",
+		"Reading 25%\rReading 60%\rReading done.": "Reading done.",
+		"Reading 95%\r":            "Reading 95%",
+		"a\tb":                     "a    b",
+		"bell\x07 and back\bspace": "bell and backspace",
+		"\x1b[31mred\x1b[0m":       "\x1b[31mred\x1b[0m",
+		"\x1b[2K\x1b[1Gprogress \x1b[32mok\x1b[0m": "progress \x1b[32mok\x1b[0m",
+		"\x1b]0;title\x07text":                     "text",
+		"\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\": "link",
+		"two\nlines":      "two lines",
+		"\x1b7saved\x1b8": "saved",
+		"c1\u0085control": "c1control",
+	} {
+		if got := cleanLine(in); got != want {
+			t.Errorf("cleanLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if fit("a\rb", 3) != "b  " {
+		t.Errorf("fit does not clean: %q", fit("a\rb", 3))
+	}
+}
+
+// Progress output rewritten with carriage returns must stay inside the
+// logs panel (it used to be drawn over the sidebar).
+func TestLogLineWithCarriageReturns(t *testing.T) {
+	m := testModel(t)
+	lt := &logTab{tabID: m.newID(), ns: "default", name: "web", v: newViewer(), selected: map[string]bool{}}
+	lt.v.wrap = true
+	pr, pw := io.Pipe()
+	go func() {
+		pw.Write([]byte("(Reading database ... \r(Reading database ... 5%\r(Reading database ... 100%\r(Reading database ... 22069 files installed.)\n\x1b[2Kdone\n"))
+		pw.Close()
+	}()
+	var last time.Time
+	failures := 0
+	lt.ping = func() {}
+	if err := lt.read(context.Background(), pr, "web-1", "app", &last, &failures); err != nil {
+		t.Fatal(err)
+	}
+	m.addTab(lt)
+	lines := screen(m)
+	sw := m.sidebarWidth()
+	for i, l := range lines {
+		if w := ansi.StringWidth(l); w != m.w {
+			t.Errorf("line %d is %d cells wide, want %d: %q", i, w, m.w, l)
+		}
+		if i > 0 && i < len(lines)-1 && strings.Contains(ansi.Truncate(l, sw, ""), "Reading") {
+			t.Errorf("log text drawn in the sidebar: %q", l)
+		}
+	}
+	if !contains(lines, "(Reading database ... 22069 files installed.)") || !contains(lines, "done") {
+		t.Errorf("screen:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestCleanLineCharset(t *testing.T) {
+	if got := cleanLine("\x1b(Bplain\x1b=x"); got != "plainx" {
+		t.Errorf("got %q", got)
 	}
 }

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -13,15 +14,126 @@ import (
 )
 
 // fit truncates or pads s (which may contain ANSI codes) to exactly w cells.
+// Control characters are cleaned first: a carriage return or a cursor
+// movement would draw outside the panel.
 func fit(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
+	s = cleanLine(s)
 	sw := ansi.StringWidth(s)
 	if sw > w {
 		return ansi.Truncate(s, w, "…")
 	}
 	return s + strings.Repeat(" ", w-sw)
+}
+
+var (
+	csiRe   = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	oscRe   = regexp.MustCompile(`\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?`)
+	otherRe = regexp.MustCompile(`\x1b[ -/]*[0-~]?`) // ESC 7, ESC ( B, ...
+)
+
+// cleanLine makes a line of program output safe to draw in a cell grid, as
+// a terminal would show it: after carriage returns (progress bars) only the
+// last rewrite is kept, tabs become spaces, colors (SGR) are kept, and other
+// escape sequences (cursor movement, titles, ...) and control characters
+// are dropped. Line feeds become spaces.
+func cleanLine(s string) string {
+	if !needsCleaning(s) {
+		return s
+	}
+	if strings.Contains(s, "\r") {
+		parts := strings.Split(s, "\r")
+		s = parts[len(parts)-1]
+		for i := len(parts) - 1; i >= 0; i-- {
+			if strings.TrimSpace(ansi.Strip(parts[i])) != "" {
+				s = parts[i]
+				break
+			}
+		}
+	}
+	if strings.Contains(s, "\x1b") {
+		s = csiRe.ReplaceAllStringFunc(s, func(seq string) string {
+			if strings.HasSuffix(seq, "m") {
+				return seq // colors
+			}
+			return ""
+		})
+		s = oscRe.ReplaceAllString(s, "")
+		// any lone ESC left (or ESC + one char) goes, but not the SGR kept
+		s = keepSGR(s)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteString("    ")
+		case r == '\n':
+			b.WriteByte(' ')
+		case r == 0x1b:
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f || r >= 0x80 && r < 0xa0:
+			// other controls: backspace, bell, ...
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// keepSGR drops escape characters that do not start a color sequence.
+func keepSGR(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if loc := csiRe.FindStringIndex(s[i:]); loc != nil && loc[0] == 0 {
+			b.WriteString(s[i : i+loc[1]])
+			i += loc[1]
+			continue
+		}
+		loc := otherRe.FindStringIndex(s[i:])
+		i += max(loc[1], 1)
+	}
+	return b.String()
+}
+
+// needsCleaning is a fast check for control characters other than the
+// ESC of color codes.
+func needsCleaning(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f || c == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] < 0xa0 {
+			if c == 0x1b && sgrOnlyAt(s, i) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// sgrOnlyAt reports whether the ESC at i starts a color (SGR) sequence.
+func sgrOnlyAt(s string, i int) bool {
+	if i+1 >= len(s) || s[i+1] != '[' {
+		return false
+	}
+	for j := i + 2; j < len(s); j++ {
+		c := s[j]
+		switch {
+		case c >= '0' && c <= '9' || c == ';' || c == ':':
+		case c == 'm':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // box draws content inside a rounded border of exactly w x h cells.

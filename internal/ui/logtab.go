@@ -277,6 +277,7 @@ func (t *logTab) read(ctx context.Context, rc io.Reader, pod, container string, 
 		line, err := r.ReadString('\n')
 		if line != "" && ctx.Err() == nil {
 			ts, text := splitTimestamp(strings.TrimRight(line, "\r\n"))
+			text = cleanLine(text)
 			switch {
 			case ts.IsZero():
 				ts = *last
