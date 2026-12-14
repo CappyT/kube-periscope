@@ -34,22 +34,28 @@ const (
 // Watch starts watching r in ns and calls send with each new table. Stop the
 // watcher when the tab closes.
 func (c *Client) Watch(r Resource, ns string, send func(Update)) *Watcher {
+	return c.WatchSelected(r, ns, "", send)
+}
+
+// WatchSelected is Watch limited to the objects matching a field selector
+// (e.g. the events about one object).
+func (c *Client) WatchSelected(r Resource, ns, fieldSelector string, send func(Update)) *Watcher {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &Watcher{cancel: cancel}
-	go c.watchLoop(ctx, r, ns, send)
+	go c.watchLoop(ctx, r, ns, fieldSelector, send)
 	return w
 }
 
 // Stop ends the watch.
 func (w *Watcher) Stop() { w.once.Do(w.cancel) }
 
-func (c *Client) watchLoop(ctx context.Context, r Resource, ns string, send func(Update)) {
+func (c *Client) watchLoop(ctx context.Context, r Resource, ns, fsel string, send func(Update)) {
 	var (
 		mu      sync.Mutex
 		metrics map[string]Usage
 		last    *Table
 	)
-	wantMetrics := r.Is("", "pods") || r.Is("", "nodes")
+	wantMetrics := (r.Is("", "pods") || r.Is("", "nodes")) && fsel == ""
 	emit := func(t *Table, err error) {
 		mu.Lock()
 		if t != nil {
@@ -84,7 +90,7 @@ func (c *Client) watchLoop(ctx context.Context, r Resource, ns string, send func
 
 	backoff := time.Second
 	for ctx.Err() == nil {
-		t, err := c.ListTable(ctx, r, ns)
+		t, err := c.ListTableSelected(ctx, r, ns, fsel)
 		if ctx.Err() != nil {
 			return
 		}
@@ -105,8 +111,8 @@ func (c *Client) watchLoop(ctx context.Context, r Resource, ns string, send func
 			}
 			continue
 		}
-		c.watchChanges(ctx, r, ns, t.ResourceVersion, func() {
-			t, err := c.ListTable(ctx, r, ns)
+		c.watchChanges(ctx, r, ns, fsel, t.ResourceVersion, func() {
+			t, err := c.ListTableSelected(ctx, r, ns, fsel)
 			if ctx.Err() == nil {
 				emit(t, err)
 			}
@@ -121,9 +127,9 @@ func (c *Client) watchLoop(ctx context.Context, r Resource, ns string, send func
 
 // watchChanges runs one watch and calls refresh (debounced) on every event,
 // and every resyncPeriod. It returns when the watch ends.
-func (c *Client) watchChanges(ctx context.Context, r Resource, ns, rv string, refresh func()) {
+func (c *Client) watchChanges(ctx context.Context, r Resource, ns, fsel, rv string, refresh func()) {
 	ri := c.Dyn.Resource(r.GVR())
-	opts := metav1.ListOptions{ResourceVersion: rv, AllowWatchBookmarks: true}
+	opts := metav1.ListOptions{ResourceVersion: rv, AllowWatchBookmarks: true, FieldSelector: fsel}
 	var wi watch.Interface
 	var err error
 	if r.Namespaced && ns != "" {

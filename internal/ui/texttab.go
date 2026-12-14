@@ -152,6 +152,8 @@ func (t *textTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	switch k.String() {
 	case "r", "ctrl+r":
 		return true, t.load(m)
+	case "ctrl+y":
+		return true, m.copyLines(t.text, t.v.query)
 	}
 	if t.loader != nil {
 		return false, nil
@@ -181,7 +183,7 @@ func (t *textTab) hints(m *Model) []string {
 	if t.v.query != "" {
 		h = append(h, keyHint("n/N", "next/prev"))
 	}
-	h = append(h, keyHint("w", "wrap"), keyHint("r", "reload"))
+	h = append(h, keyHint("w", "wrap"), keyHint("r", "reload"), keyHint("ctrl+y", "copy"))
 	if t.loader != nil {
 		return h
 	}

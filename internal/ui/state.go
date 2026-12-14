@@ -46,19 +46,29 @@ func StatePath() string {
 	if p := os.Getenv("KSCOPE_STATE"); p != "" {
 		return p
 	}
+	if dir := configDir(); dir != "" {
+		return filepath.Join(dir, "state.json")
+	}
+	return ""
+}
+
+// configDir is kscope's directory for its state and configuration:
+// $XDG_CONFIG_HOME/kscope, else ~/.config/kscope (%AppData%\kscope on
+// Windows); "" when there is no home.
+func configDir() string {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
-		return filepath.Join(x, "kscope", "state.json")
+		return filepath.Join(x, "kscope")
 	}
 	if runtime.GOOS == "windows" {
 		if dir, err := os.UserConfigDir(); err == nil {
-			return filepath.Join(dir, "kscope", "state.json")
+			return filepath.Join(dir, "kscope")
 		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "kscope", "state.json")
+	return filepath.Join(home, ".config", "kscope")
 }
 
 func loadState(path string) *savedState {
@@ -140,6 +150,9 @@ func (m *Model) snapshot() {
 		var st savedTab
 		switch t := t.(type) {
 		case *listTab:
+			if t.fieldSel != "" {
+				continue // the events of one object
+			}
 			st = savedTab{List: t.res.ID(), Wide: t.wide}
 		case *topTab:
 			st.View = "top-pods"

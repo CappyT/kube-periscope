@@ -48,6 +48,12 @@ func tabMode(t tab) string {
 		return "HELM"
 	case *editTab:
 		return t.modeLabel()
+	case *outputTab:
+		return t.modeName()
+	case *secretTab:
+		return "SECRET"
+	case *relatedTab:
+		return "RELATED"
 	}
 	return ""
 }

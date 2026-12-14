@@ -62,11 +62,19 @@ const tableAccept = "application/json;as=Table;v=v1;g=meta.k8s.io,application/js
 
 // ListTable fetches the table for r in namespace ns ("" = all namespaces).
 func (c *Client) ListTable(ctx context.Context, r Resource, ns string) (*Table, error) {
-	raw, err := c.Core.CoreV1().RESTClient().Get().
+	return c.ListTableSelected(ctx, r, ns, "")
+}
+
+// ListTableSelected is ListTable limited by a field selector ("" = all).
+func (c *Client) ListTableSelected(ctx context.Context, r Resource, ns, fieldSelector string) (*Table, error) {
+	req := c.Core.CoreV1().RESTClient().Get().
 		AbsPath(apiPath(r, ns)).
 		SetHeader("Accept", tableAccept).
-		Param("includeObject", "Metadata").
-		Do(ctx).Raw()
+		Param("includeObject", "Metadata")
+	if fieldSelector != "" {
+		req = req.Param("fieldSelector", fieldSelector)
+	}
+	raw, err := req.Do(ctx).Raw()
 	if err != nil {
 		return nil, err
 	}

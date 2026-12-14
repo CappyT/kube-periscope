@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -12,11 +13,30 @@ import (
 	"github.com/dedo1911/kube-periscope/internal/term"
 )
 
+// cleanups tracks the work started when tabs close (deleting node shell
+// pods), so that quitting waits for it.
+var cleanups sync.WaitGroup
+
+// WaitCleanups waits (at most d) for the cleanups of closed tabs.
+func WaitCleanups(d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		cleanups.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+	}
+}
+
 // termTab is an interactive shell in a container.
 type termTab struct {
 	tabID     int
 	ns, pod   string
 	container string
+	label     string // tab title
+	onClose   func() // run (in the background) when the tab closes
 	sess      *term.Session
 	sizes     *kube.SizeQueue
 	mu        sync.Mutex // guards sizes and cancel, set by the runner
@@ -26,7 +46,13 @@ type termTab struct {
 }
 
 func newTermTab(m *Model, ns, pod, container string) *termTab {
-	t := &termTab{tabID: m.newID(), ns: ns, pod: pod, container: container}
+	return newTermTabWith(m, ns, pod, container, kube.ShellCommand, "sh "+pod, nil)
+}
+
+// newTermTabWith runs command in a container; onClose runs when the tab is
+// closed (deleting a node shell's pod, ...).
+func newTermTabWith(m *Model, ns, pod, container string, command []string, label string, onClose func()) *termTab {
+	t := &termTab{tabID: m.newID(), ns: ns, pod: pod, container: container, label: label, onClose: onClose}
 	w, h := m.contentSize()
 	c := m.client
 	run := func(stdin io.Reader, stdout io.Writer) error {
@@ -38,7 +64,7 @@ func newTermTab(m *Model, ns, pod, container string) *termTab {
 		t.mu.Unlock()
 		defer sizes.Close()
 		defer cancel()
-		err := c.Exec(ctx, ns, pod, container, kube.ShellCommand, stdin, stdout, sizes)
+		err := c.Exec(ctx, ns, pod, container, command, stdin, stdout, sizes)
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stdout, "\r\n\x1b[31m%s\x1b[0m\r\n", err)
 		}
@@ -58,7 +84,7 @@ func newTermTab(m *Model, ns, pod, container string) *termTab {
 
 func (t *termTab) id() int { return t.tabID }
 
-func (t *termTab) title() string { return "sh " + t.pod }
+func (t *termTab) title() string { return t.label }
 
 func (t *termTab) boxTitle(m *Model) string {
 	s := "Shell · " + t.pod + " · " + t.container
@@ -87,6 +113,13 @@ func (t *termTab) close() {
 		cancel()
 	}
 	t.sess.Close()
+	if t.onClose != nil {
+		cleanups.Add(1)
+		go func() {
+			defer cleanups.Done()
+			t.onClose()
+		}()
+	}
 }
 
 // key is not used: shell keys are handled by Model.handleTermKey.

@@ -17,10 +17,12 @@ import (
 // action is something that can be done on a selected object, from a key, the
 // context menu (right click / a) or a toolbar.
 type action struct {
+	id    string // name for the key bindings of the configuration
 	keys  []string
 	label string
-	write bool // changes the cluster: disabled in read-only mode
-	hint  bool // shown in the status bar
+	write bool          // changes the cluster: disabled in read-only mode
+	hint  bool          // shown in the status bar
+	need  []kube.Access // permissions it needs (RBAC): disabled when denied
 	run   func(m *Model, r kube.Resource, row kube.Row) tea.Cmd
 }
 
@@ -41,120 +43,162 @@ func defaultActionLabel(r kube.Resource) string {
 	return "describe"
 }
 
+var (
+	eventsResource = kube.Resource{Version: "v1", Name: "events", Kind: "Event", Namespaced: true,
+		Verbs: []string{"get", "list", "watch"}}
+	jobsResource = kube.Resource{Group: "batch", Version: "v1", Name: "jobs", Kind: "Job", Namespaced: true}
+)
+
 // actionsFor lists the actions available on row of resource r.
 func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isHelm(r) {
 		return helmActions(m, row)
 	}
+	ns := row.Namespace
+	need := func(verb string, res kube.Resource, sub string) []kube.Access {
+		return []kube.Access{kube.AccessFor(verb, res, sub, ns)}
+	}
+	patch := need("patch", r, "")
 	var as []action
 	if r.Is("", "namespaces") {
-		as = append(as, action{keys: []string{"enter"}, label: "Use namespace", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+		as = append(as, action{id: "use-namespace", keys: []string{"enter"}, label: "Use namespace", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.setNamespace(row.Name)
 		}})
 	}
 	if r.Is("apiextensions.k8s.io", "customresourcedefinitions") {
-		as = append(as, action{keys: []string{"enter"}, label: "Show resources", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+		as = append(as, action{id: "show-resources", keys: []string{"enter"}, label: "Show resources", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.openCRDInstances(row.Name)
 		}})
 	}
 	as = append(as,
-		action{keys: []string{"d"}, label: "Describe", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+		action{id: "describe", keys: []string{"d"}, label: "Describe", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.openText(kindDescribe, r, row)
 		}},
-		action{keys: []string{"y"}, label: "YAML", hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+		action{id: "yaml", keys: []string{"y"}, label: "YAML", hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.openEditor(r, row, false)
 		}},
 	)
+	if r.Is("", "secrets") {
+		as = append(as, action{id: "decode", keys: []string{"D"}, label: "Decoded data", hint: true, need: need("get", r, ""), run: (*Model).openSecret})
+	}
+	as = append(as,
+		action{id: "events", keys: []string{"v"}, label: "Events", need: need("list", eventsResource, ""), run: (*Model).openEvents},
+		action{id: "related", keys: []string{"r"}, label: "Related objects", run: (*Model).openRelated},
+	)
 	if hasMetrics(r) {
-		as = append(as, action{keys: []string{"M"}, label: "Metrics", hint: true, run: (*Model).openMetrics})
+		as = append(as, action{id: "metrics", keys: []string{"M"}, label: "Metrics", hint: true, run: (*Model).openMetrics})
 	}
 	if r.Is("", "nodes") {
-		as = append(as, action{keys: []string{"T"}, label: "Top pods on node", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+		as = append(as, action{id: "top-pods", keys: []string{"T"}, label: "Top pods on node", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.openTop(false, row.Name)
 		}})
 	}
 	if hasPods(r) {
 		as = append(as,
-			action{keys: []string{"l"}, label: "Logs", hint: true, run: (*Model).openLogs},
-			action{keys: []string{"s"}, label: "Shell", write: true, hint: true, run: (*Model).shellFor},
+			action{id: "logs", keys: []string{"l"}, label: "Logs", hint: true, need: need("get", podsResource, "log"), run: (*Model).openLogs},
+			action{id: "shell", keys: []string{"s"}, label: "Shell", write: true, hint: true, need: need("create", podsResource, "exec"), run: (*Model).shellFor},
+			action{id: "debug", keys: []string{"b"}, label: "Debug (ephemeral container)…", write: true,
+				need: append(need("patch", podsResource, "ephemeralcontainers"), kube.AccessFor("create", podsResource, "exec", ns)), run: (*Model).debugPod},
 		)
 	}
 	if r.Is("", "pods") || r.Is("", "services") || workloadsWithPods[r.ID()] && !r.Is("batch", "jobs") {
-		as = append(as, action{keys: []string{"f"}, label: "Port forward…", run: (*Model).portForward})
+		as = append(as, action{id: "port-forward", keys: []string{"f"}, label: "Port forward…", need: need("create", podsResource, "portforward"), run: (*Model).portForward})
+	}
+	if r.Is("batch", "cronjobs") {
+		as = append(as,
+			action{id: "trigger", keys: []string{"t"}, label: "Run now (create a job)", write: true, hint: true, need: need("create", jobsResource, ""), run: (*Model).triggerCronJob},
+			action{id: "suspend", keys: []string{"S"}, label: "Suspend", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.suspendCronJob(row, true)
+			}},
+			action{id: "resume", keys: []string{"U"}, label: "Resume", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.suspendCronJob(row, false)
+			}},
+		)
 	}
 	if isFlux(r) {
 		as = append(as,
-			action{keys: []string{"R"}, label: "Reconcile", write: true, hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "reconcile", keys: []string{"R"}, label: "Reconcile", write: true, hint: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.fluxPatch(r, row, "reconcile")
 			}},
-			action{keys: []string{"S"}, label: "Suspend", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "suspend", keys: []string{"S"}, label: "Suspend", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.fluxPatch(r, row, "suspend")
 			}},
-			action{keys: []string{"U"}, label: "Resume", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "resume", keys: []string{"U"}, label: "Resume", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.fluxPatch(r, row, "resume")
 			}},
 		)
 	}
 	if isESO(r) {
-		as = append(as, action{keys: []string{"R"}, label: "Force sync", write: true, hint: true, run: (*Model).esoSync})
+		as = append(as, action{id: "sync", keys: []string{"R"}, label: "Force sync", write: true, hint: true, need: patch, run: (*Model).esoSync})
 	}
 	if isVeleroSchedule(r) {
-		as = append(as, action{keys: []string{"B"}, label: "Backup now", write: true, hint: true, run: (*Model).veleroBackupNow})
+		as = append(as, action{id: "backup", keys: []string{"B"}, label: "Backup now", write: true, hint: true, run: (*Model).veleroBackupNow})
 	}
 	if isKubeVirtVM(r) {
 		for _, v := range []struct{ key, verb string }{{"S", "start"}, {"O", "stop"}, {"R", "restart"}} {
 			verb := v.verb
-			as = append(as, action{keys: []string{v.key}, label: strings.ToUpper(verb[:1]) + verb[1:] + " VM", write: true, hint: verb == "start",
+			as = append(as, action{id: "vm-" + verb, keys: []string{v.key}, label: strings.ToUpper(verb[:1]) + verb[1:] + " VM", write: true, hint: verb == "start",
 				run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd { return m.vmAction(r, row, verb) }})
 		}
 	}
 	if isKEDA(r) {
 		as = append(as,
-			action{keys: []string{"S"}, label: "Pause autoscaling", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "suspend", keys: []string{"S"}, label: "Pause autoscaling", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.kedaPause(r, row, true)
 			}},
-			action{keys: []string{"U"}, label: "Resume autoscaling", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "resume", keys: []string{"U"}, label: "Resume autoscaling", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.kedaPause(r, row, false)
 			}},
 		)
 	}
 	if r.Can("update") {
 		as = append(as,
-			action{keys: []string{"e"}, label: "Edit", write: true, hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "edit", keys: []string{"e"}, label: "Edit", write: true, hint: true, need: need("update", r, ""), run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.openEditor(r, row, true)
 			}},
-			action{keys: []string{"E"}, label: "Edit in $EDITOR", write: true, run: (*Model).edit},
+			action{id: "edit-external", keys: []string{"E"}, label: "Edit in $EDITOR", write: true, need: need("update", r, ""), run: (*Model).edit},
 		)
 	}
 	if r.Can("create") && r.Can("get") {
-		as = append(as, action{keys: []string{"Y"}, label: "Duplicate…", write: true, run: (*Model).duplicate})
+		as = append(as, action{id: "duplicate", keys: []string{"Y"}, label: "Duplicate…", write: true, need: need("create", r, ""), run: (*Model).duplicate})
 	}
 	if r.Scalable() {
-		as = append(as, action{keys: []string{"S"}, label: "Scale…", write: true, run: (*Model).scale})
+		as = append(as, action{id: "scale", keys: []string{"S"}, label: "Scale…", write: true, need: need("patch", r, "scale"), run: (*Model).scale})
 	}
 	if r.Restartable() {
-		as = append(as, action{keys: []string{"R"}, label: "Restart (rollout)", write: true, run: (*Model).restart})
+		as = append(as, action{id: "restart", keys: []string{"R"}, label: "Restart (rollout)", write: true, need: patch, run: (*Model).restart})
+	}
+	if r.Rollbackable() {
+		as = append(as, action{id: "history", keys: []string{"h"}, label: "Rollout history / undo…", need: patch, run: (*Model).rolloutHistory})
 	}
 	if r.Is("", "nodes") {
 		as = append(as,
-			action{keys: []string{"C"}, label: "Cordon", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "cordon", keys: []string{"C"}, label: "Cordon", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.cordon(row.Name, true)
 			}},
-			action{keys: []string{"U"}, label: "Uncordon", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			action{id: "uncordon", keys: []string{"U"}, label: "Uncordon", write: true, need: patch, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 				return m.cordon(row.Name, false)
 			}},
+			action{id: "drain", keys: []string{"D"}, label: "Drain…", write: true,
+				need: append(append([]kube.Access(nil), patch...), kube.AccessFor("create", podsResource, "eviction", "")), run: (*Model).drainNode},
+			action{id: "node-shell", keys: []string{"s"}, label: "Shell on the node (privileged pod)", write: true,
+				need: []kube.Access{kube.AccessFor("create", podsResource, "", m.cfg.nodeShellNamespace()), kube.AccessFor("create", podsResource, "exec", m.cfg.nodeShellNamespace())},
+				run:  (*Model).nodeShell},
 		)
 	}
+	as = append(as, action{id: "copy", keys: []string{"ctrl+y"}, label: "Copy name", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+		return m.copyText(row.Name, "name "+row.Name)
+	}})
 	if r.Can("delete") {
-		as = append(as, action{keys: []string{"ctrl+d", "delete"}, label: "Delete", write: true, hint: true, run: (*Model).askDelete})
+		as = append(as, action{id: "delete", keys: []string{"ctrl+d", "delete"}, label: "Delete", write: true, hint: true, need: need("delete", r, ""), run: (*Model).askDelete})
 	}
-	return as
+	return m.keys.apply(as)
 }
 
 func findAction(m *Model, r kube.Resource, row kube.Row, key string) *action {
 	for _, a := range actionsFor(m, r, row) {
 		for _, k := range a.keys {
-			if k == key {
+			if k == key && k != "" {
 				return &a
 			}
 		}
@@ -162,12 +206,74 @@ func findAction(m *Model, r kube.Resource, row kube.Row, key string) *action {
 	return nil
 }
 
+// denied explains why the user may not run a: read-only mode, or a
+// permission the API server refused; "" when it may run (or when the
+// permission is not known yet: it is asked for in the background).
+func (m *Model) denied(a action) string {
+	if m.client == nil {
+		return ""
+	}
+	if a.write && m.client.ReadOnly {
+		return kube.ErrReadOnly.Error()
+	}
+	var unknown []kube.Access
+	for _, acc := range a.need {
+		allowed, known := m.client.Perms.Get(acc)
+		if !known {
+			unknown = append(unknown, acc)
+			continue
+		}
+		if !allowed {
+			return "forbidden: you may not " + describeAccess(acc)
+		}
+	}
+	if len(unknown) > 0 {
+		m.permQueue = append(m.permQueue, unknown...)
+	}
+	return ""
+}
+
+func describeAccess(a kube.Access) string {
+	s := a.Verb + " " + a.Resource
+	if a.Subresource != "" {
+		s += "/" + a.Subresource
+	}
+	if a.Group != "" {
+		s += "." + a.Group
+	}
+	if a.Namespace != "" {
+		s += " in " + a.Namespace
+	}
+	return s
+}
+
+// checkPerms asks the API server about the permissions queued while
+// drawing (actions shown in hints and menus).
+func (m *Model) checkPerms() tea.Cmd {
+	if m.client == nil || len(m.permQueue) == 0 {
+		m.permQueue = nil
+		return nil
+	}
+	c := m.client
+	missing := c.Perms.Missing(m.permQueue)
+	m.permQueue = nil
+	if len(missing) == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(10 * time.Second)
+		defer cancel()
+		c.Check(ctx, missing)
+		return permsMsg{}
+	}
+}
+
 func (m *Model) runAction(a action, r kube.Resource, row kube.Row) tea.Cmd {
 	if m.client == nil {
 		return nil
 	}
-	if a.write && m.client.ReadOnly {
-		return m.setStatus(a.label+": "+kube.ErrReadOnly.Error(), true)
+	if why := m.denied(a); why != "" {
+		return m.setStatus(a.label+": "+why, true)
 	}
 	return a.run(m, r, row)
 }

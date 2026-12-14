@@ -76,6 +76,9 @@ type Client struct {
 	Disc    discovery.CachedDiscoveryInterface
 	Mapper  *restmapper.DeferredDiscoveryRESTMapper
 	Metrics metricsclient.Interface
+
+	// Perms caches what the user is allowed to do (SelfSubjectAccessReview).
+	Perms *Permissions
 }
 
 // Connect builds the clients for context (empty: the current context).
@@ -126,6 +129,7 @@ func (k *Kubeconfig) Connect(context string, readOnly bool) (*Client, error) {
 		Disc:     disc,
 		Mapper:   restmapper.NewDeferredDiscoveryRESTMapper(disc),
 		Metrics:  mc,
+		Perms:    &Permissions{},
 	}, nil
 }
 

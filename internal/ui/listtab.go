@@ -23,10 +23,12 @@ type column struct {
 
 // listTab is a live list of one resource, as in Lens's resource views.
 type listTab struct {
-	tabID   int
-	res     kube.Resource
-	ns      string
-	watcher *kube.Watcher
+	tabID    int
+	res      kube.Resource
+	ns       string
+	watcher  *kube.Watcher
+	fieldSel string // only the objects matching it (the events of one object)
+	scope    string // what fieldSel selects, for the title ("pod/web-1")
 
 	table   *kube.Table
 	metrics map[string]kube.Usage
@@ -77,12 +79,19 @@ func newListTab(m *Model, r kube.Resource) *listTab {
 	return l
 }
 
-func (l *listTab) id() int       { return l.tabID }
-func (l *listTab) title() string { return l.res.Display() }
+func (l *listTab) id() int { return l.tabID }
+func (l *listTab) title() string {
+	if l.scope != "" {
+		return "events " + l.scope
+	}
+	return l.res.Display()
+}
 
 func (l *listTab) boxTitle(m *Model) string {
 	t := l.res.Display()
-	if l.res.Namespaced {
+	if l.scope != "" {
+		t += " · " + l.scope
+	} else if l.res.Namespaced {
 		if l.ns == "" {
 			t += " · all namespaces"
 		} else {
@@ -115,7 +124,7 @@ func (l *listTab) retarget(m *Model, ns string) {
 		return
 	}
 	id, send := l.tabID, m.send
-	l.watcher = m.client.Watch(l.res, ns, func(u kube.Update) {
+	l.watcher = m.client.WatchSelected(l.res, ns, l.fieldSel, func(u kube.Update) {
 		send(listUpdateMsg{tab: id, u: u})
 	})
 }
@@ -439,7 +448,7 @@ func (l *listTab) hints(m *Model) []string {
 	h := []string{keyHint("⏎", defaultActionLabel(l.res)), keyHint("a", "actions")}
 	if r := l.selected(); r != nil {
 		for _, a := range actionsFor(m, l.res, *r) {
-			if a.hint && a.keys[0] != "enter" {
+			if a.hint && a.keys[0] != "enter" && a.keys[0] != "" && m.denied(a) == "" {
 				h = append(h, keyHint(a.keys[0], a.label))
 			}
 		}

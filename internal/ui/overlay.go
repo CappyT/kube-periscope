@@ -166,10 +166,17 @@ func (p *picker) mouse(m *Model, e tea.MouseMsg, x, y int) (bool, tea.Cmd) {
 // ---- context menu --------------------------------------------------------------
 
 type menuItem struct {
-	label    string
-	key      string
-	disabled bool
-	run      func(m *Model) tea.Cmd
+	label string
+	key   string
+	why   func(m *Model) string // why it is disabled ("" when enabled)
+	run   func(m *Model) tea.Cmd
+}
+
+func (it menuItem) disabled(m *Model) string {
+	if it.why == nil {
+		return ""
+	}
+	return it.why(m)
 }
 
 type menu struct {
@@ -207,7 +214,8 @@ func (m *Model) openActionMenuFor(r kube.Resource, row kube.Row, x, y int) tea.C
 			k = "⏎"
 		}
 		mn.items = append(mn.items, menuItem{
-			label: a.label, key: k, disabled: a.write && m.client.ReadOnly,
+			label: a.label, key: k,
+			why: func(m *Model) string { return m.denied(a) },
 			run: func(m *Model) tea.Cmd { return m.runAction(a, r, row) },
 		})
 	}
@@ -226,14 +234,15 @@ func (mn *menu) render(m *Model) ([]string, int, int) {
 	for i, it := range mn.items {
 		gap := w - 2 - ansi.StringWidth(it.label) - ansi.StringWidth(it.key) - 2
 		line := " " + it.label + strings.Repeat(" ", max(gap, 1)) + it.key + " "
+		off := it.disabled(m) != ""
 		switch {
 		case i == mn.cursor:
 			st := styleSelFocus
-			if it.disabled {
+			if off {
 				st = styleSelected.Faint(true)
 			}
 			line = st.Render(fit(line, w-2))
-		case it.disabled:
+		case off:
 			line = styleDim.Render(line)
 		default:
 			line = " " + it.label + strings.Repeat(" ", max(gap, 1)) + styleAccent.Render(it.key) + " "
@@ -262,10 +271,11 @@ func (mn *menu) choose(m *Model, i int) (bool, tea.Cmd) {
 	if i < 0 || i >= len(mn.items) {
 		return false, nil
 	}
-	if it := mn.items[i]; !it.disabled {
-		return true, it.run(m)
+	it := mn.items[i]
+	if why := it.disabled(m); why != "" {
+		return false, m.setStatus(it.label+": "+why, true)
 	}
-	return false, m.setStatus(kube.ErrReadOnly.Error(), true)
+	return true, it.run(m)
 }
 
 func (mn *menu) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
@@ -280,7 +290,7 @@ func (mn *menu) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		return mn.choose(m, mn.cursor)
 	default:
 		for i, it := range mn.items {
-			if it.key == s {
+			if it.key == s && s != "" {
 				return mn.choose(m, i)
 			}
 		}
@@ -476,9 +486,14 @@ var helpText = [][2]string{
 	{"d y e E", "describe, YAML view, edit, edit in $EDITOR"},
 	{"N  + new", "create a resource of this kind (template)"},
 	{"Y", "duplicate the object into a new one"},
-	{"l s f", "logs, shell, port-forward"},
+	{"l s f b", "logs, shell, port-forward, debug (ephemeral container)"},
 	{"S R ctrl+d", "scale, restart, delete"},
-	{"C U", "cordon / uncordon node"},
+	{"h", "rollout history and undo (deployments, statefulsets, daemonsets)"},
+	{"v r", "events of the object, related objects (owners, pods, config…)"},
+	{"ctrl+y", "copy the name (in views: the text, or the lines matching /)"},
+	{"C U D s", "node: cordon, uncordon, drain, root shell on the node"},
+	{"t S U", "cronjob: run now, suspend, resume"},
+	{"D", "secret: decoded data (s shows / hides the values)"},
 	{"/  w  ← →", "filter, wide columns, scroll sideways"},
 	{"o O  click header", "sort column, reverse"},
 	{"", "YAML, describe, logs"},
@@ -486,13 +501,16 @@ var helpText = [][2]string{
 	{"w  ← →", "wrap, scroll sideways"},
 	{"p c", "logs: pick pods (workloads, like stern), container"},
 	{"f t v", "logs: follow, timestamps, previous container"},
+	{"ctrl+s", "logs: save everything received to a file"},
 	{"", "Editor (YAML, edit, new)"},
 	{"vim keys", "normal / insert / visual (v V), counts, d c y > < p u ctrl+r ."},
 	{"/ ? n N * #", "search"},
 	{"K  :explain path", "documentation of the field (like kubectl explain)"},
 	{"ctrl+space ctrl+n", "complete fields and values from the schema"},
-	{":w :wq :q :q!", "apply (strict validation), close"},
+	{":w :wq :q :q!", "apply (shows the diff first), close"},
+	{":w! :diff", "apply without the diff, show the diff only"},
 	{":check  :e!  :edit", "dry run on the server, reload, make the view editable"},
+	{"\"+y  :clip", "yank to the system clipboard, copy the last yank"},
 	{PrefixKey, "then a Periscope key (x close, [ ] tabs…)"},
 	{"", "Shell"},
 	{PrefixKey, "prefix for commands (then ? for help)"},

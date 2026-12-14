@@ -177,3 +177,32 @@ func TestMultilineCompletionIndents(t *testing.T) {
 		t.Errorf("cursor %v", e.Cursor())
 	}
 }
+
+func TestClipboardRegister(t *testing.T) {
+	e := New("alpha beta\nsecond line\nthird")
+	// "+yy yanks the line to the clipboard
+	if res := keys(e, `"+yy`); res.Clipboard != "alpha beta\n" {
+		t.Errorf(`"+yy → clipboard %q`, res.Clipboard)
+	}
+	// a plain yank does not touch the clipboard
+	if res := keys(e, "yw"); res.Clipboard != "" {
+		t.Errorf("yw → clipboard %q", res.Clipboard)
+	}
+	if e.Register() != "alpha " {
+		t.Errorf("register = %q", e.Register())
+	}
+	// "*d in visual mode: the deleted text goes to the clipboard too
+	keys(e, "j0v$")
+	if res := keys(e, `"*d`); res.Clipboard != "second line" {
+		t.Errorf(`v$"*d → clipboard %q`, res.Clipboard)
+	}
+	// "a (another register) is accepted and ignored
+	if res := keys(e, `"ayy`); res.Clipboard != "" || e.Register() == "" {
+		t.Errorf(`"ayy → clipboard %q register %q`, res.Clipboard, e.Register())
+	}
+	// esc forgets a pending register
+	keys(e, `"+<esc>`)
+	if res := keys(e, "yy"); res.Clipboard != "" {
+		t.Errorf("yy after esc → clipboard %q", res.Clipboard)
+	}
+}

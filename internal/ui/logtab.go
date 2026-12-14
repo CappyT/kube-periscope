@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -621,6 +623,10 @@ func (t *logTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	case "ctrl+l":
 		t.clear()
 		return true, nil
+	case "ctrl+y":
+		return true, m.copyLines(lines, t.v.query)
+	case "ctrl+s", "S":
+		return true, t.askSave(m)
 	case "s":
 		if p, ok := t.firstPod(); ok {
 			return true, m.openShell(t.ns, p.Name, p.Containers, t.container)
@@ -642,7 +648,7 @@ func (t *logTab) hints(m *Model) []string {
 		h = append(h, keyHint("c", "container"))
 	}
 	return append(h, keyHint("f", "follow"), keyHint("t", "timestamps"), keyHint("v", "previous"),
-		keyHint("/", "search"), keyHint("w", "wrap"), keyHint("r", "restart"))
+		keyHint("/", "search"), keyHint("w", "wrap"), keyHint("r", "restart"), keyHint("ctrl+y", "copy"), keyHint("ctrl+s", "save"))
 }
 
 func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
@@ -669,6 +675,7 @@ func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
 			return t.v.search.Focus()
 		}},
 		button{label: "clear", act: func(m *Model) tea.Cmd { t.clear(); return nil }},
+		button{label: "save…", act: func(m *Model) tea.Cmd { return t.askSave(m) }},
 	)
 	var bar string
 	if t.v.searching {
@@ -714,4 +721,83 @@ func (t *logTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 		return t.buttons[i].act(m)
 	}
 	return nil
+}
+
+// ---- save -------------------------------------------------------------------------
+
+// askSave asks where to write the logs, then writes them.
+func (t *logTab) askSave(m *Model) tea.Cmd {
+	name := t.name
+	if t.owner != nil {
+		name = shortKind(*t.owner) + "-" + t.name
+	}
+	def := fmt.Sprintf("%s-%s.log", name, time.Now().Format("20060102-150405"))
+	m.overlay = newPrompt("Save the logs ("+plural(t.count(), "line", "lines")+") to file:", def, func(m *Model, path string) tea.Cmd {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return m.setStatus("no file name given", true)
+		}
+		n, err := t.save(expandHome(path))
+		if err != nil {
+			return m.errStatus(err)
+		}
+		return m.setStatus(fmt.Sprintf("%s written to %s", plural(n, "line", "lines"), path), false)
+	})
+	return nil
+}
+
+func (t *logTab) count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, e := range t.entries {
+		if !e.note && !e.err {
+			n++
+		}
+	}
+	return n
+}
+
+// save writes every line received (not only what is shown), as plain text:
+// the timestamp, the pod and container when the tab has several, and the
+// line. It does not overwrite an existing file.
+func (t *logTab) save(path string) (int, error) {
+	t.mu.Lock()
+	entries := append([]logEntry(nil), t.entries...)
+	prefix := t.prefix
+	t.mu.Unlock()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	w := bufio.NewWriter(f)
+	n := 0
+	for _, e := range entries {
+		if e.note || e.err {
+			continue
+		}
+		if !e.ts.IsZero() {
+			w.WriteString(e.ts.UTC().Format(time.RFC3339Nano) + " ")
+		}
+		if prefix {
+			w.WriteString(e.pod + "/" + e.container + " ")
+		}
+		w.WriteString(e.text + "\n")
+		n++
+	}
+	if err := w.Flush(); err != nil {
+		f.Close()
+		return n, err
+	}
+	return n, f.Close()
+}
+
+// expandHome replaces a leading ~/ with the home directory.
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
 }

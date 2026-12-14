@@ -7,7 +7,17 @@ import (
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	mm, cmd := m.update(msg)
+	if len(m.permQueue) > 0 {
+		cmd = tea.Batch(cmd, m.checkPerms())
+	}
+	return mm, cmd
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case permsMsg:
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 		m.resizeAll()
@@ -50,12 +60,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.loaded(msg.text, msg.err)
 		}
 		return m, nil
+	case secretMsg:
+		if t, ok := m.tabByID(msg.tab).(*secretTab); ok {
+			t.loaded(msg)
+		}
+		return m, nil
+	case relatedMsg:
+		if t, ok := m.tabByID(msg.tab).(*relatedTab); ok {
+			t.loaded(msg)
+		}
+		return m, nil
 	case editLoadedMsg:
 		return m, m.onEditLoaded(msg)
 	case editSchemaMsg:
 		return m, m.onEditSchema(msg)
 	case editSavedMsg:
 		return m, m.onEditSaved(msg)
+	case editDiffMsg:
+		return m, m.onEditDiff(msg)
 	case extDetectedMsg:
 		if msg.client == m.client {
 			m.alertmanager, m.opencost, m.linstor = msg.alertmanager, msg.opencost, msg.linstor
@@ -170,7 +192,8 @@ func (m *Model) globalKey(k tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 	}
-	switch key := k.String(); key {
+	key := m.keys.globalKey(k.String())
+	switch key {
 	case "q", "ctrl+c":
 		return m.quit()
 	case "?", "f1":

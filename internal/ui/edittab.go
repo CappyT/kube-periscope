@@ -66,6 +66,16 @@ type (
 		dryRun bool
 		quit   bool
 	}
+	// editDiffMsg carries the live object and what the server would make
+	// of the edited text (dry run), for the diff shown before applying.
+	editDiffMsg struct {
+		tab    int
+		live   *unstructured.Unstructured
+		result *unstructured.Unstructured
+		err    error
+		apply  bool // ask to apply it (:w), or only show it (:diff)
+		quit   bool
+	}
 )
 
 func (t *editTab) id() int { return t.tabID }
@@ -313,6 +323,9 @@ func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	if res.Command != "" {
 		cmd = t.exCommand(m, res.Command)
 	}
+	if res.Clipboard != "" {
+		cmd = tea.Batch(cmd, m.copyText(res.Clipboard, ""))
+	}
 	if res.Doc {
 		t.showDoc()
 	}
@@ -329,12 +342,23 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 	name, arg, _ := strings.Cut(c, " ")
 	switch name {
 	case "w", "write", "up", "update":
+		return t.saveOrDiff(m, false)
+	case "w!", "write!":
 		return t.save(m, false, false)
 	case "wq", "x", "xit", "exit":
 		if name == "x" && !t.modified() && !t.create {
 			return t.closeSelf(m)
 		}
+		return t.saveOrDiff(m, true)
+	case "wq!", "x!":
 		return t.save(m, false, true)
+	case "diff":
+		return t.diff(m, false, false)
+	case "clip", "copy":
+		if arg == "%" || arg == "all" || t.ed.Register() == "" {
+			return m.copyText(t.ed.Text(), "the whole document")
+		}
+		return m.copyText(t.ed.Register(), "")
 	case "q", "quit", "close":
 		if t.modified() {
 			t.ed.Message = "E37: No write since last change (add ! to override)"
@@ -429,6 +453,72 @@ func (t *editTab) save(m *Model, dryRun, quit bool) tea.Cmd {
 		obj, err := c.SaveYAML(ctx, r, ns, text, create, dryRun)
 		return editSavedMsg{tab: id, obj: obj, err: err, dryRun: dryRun, quit: quit}
 	}
+}
+
+// saveOrDiff applies the edit; with confirmApply (the default) an update
+// first shows the diff against the live object and asks.
+func (t *editTab) saveOrDiff(m *Model, quit bool) tea.Cmd {
+	if t.create || !m.cfg.confirmApply() || m.client == nil || m.client.ReadOnly || t.ed.ReadOnly || !t.modified() {
+		return t.save(m, false, quit)
+	}
+	return t.diff(m, true, quit)
+}
+
+// diff asks the server what the edited text would give (dry run) and shows
+// the differences with the live object.
+func (t *editTab) diff(m *Model, apply, quit bool) tea.Cmd {
+	if m.client == nil || t.saving || t.loading {
+		return nil
+	}
+	if t.create {
+		t.ed.Message = "the object does not exist yet: :check validates it"
+		return nil
+	}
+	t.saving = true
+	t.ed.Message = "comparing with the live object…"
+	c, r, ns, name, text, id := m.client, t.res, t.ns, t.name, t.ed.Text(), t.tabID
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(20 * time.Second)
+		defer cancel()
+		live, err := c.Get(ctx, r, ns, name)
+		if err != nil {
+			return editDiffMsg{tab: id, err: err}
+		}
+		res, err := c.SaveYAML(ctx, r, ns, text, false, true)
+		return editDiffMsg{tab: id, live: live, result: res, err: err, apply: apply, quit: quit}
+	}
+}
+
+func (m *Model) onEditDiff(msg editDiffMsg) tea.Cmd {
+	t := m.editTabByID(msg.tab)
+	if t == nil {
+		return nil
+	}
+	t.saving = false
+	if msg.err != nil {
+		return m.onEditSaved(editSavedMsg{tab: msg.tab, err: msg.err, dryRun: true})
+	}
+	t.diag = nil
+	d := unifiedDiff(comparableYAML(msg.live), comparableYAML(msg.result), 3)
+	if len(d) == 0 {
+		t.ed.Message = "no differences with the live object"
+		if msg.apply && msg.quit {
+			return t.closeSelf(m)
+		}
+		return nil
+	}
+	add, del := diffStats(d)
+	t.ed.Message = fmt.Sprintf("diff: +%d -%d", add, del)
+	title := "Changes to " + strings.ToLower(t.res.Kind) + "/" + t.name
+	if !msg.apply {
+		m.overlay = newDiffView(title+" (dry run)", d, nil)
+		return nil
+	}
+	quit := msg.quit
+	m.overlay = newDiffView("Apply these changes to "+strings.ToLower(t.res.Kind)+"/"+t.name+"?", d, func(m *Model) tea.Cmd {
+		return t.save(m, false, quit)
+	})
+	return nil
 }
 
 func (m *Model) onEditSaved(msg editSavedMsg) tea.Cmd {
@@ -715,20 +805,22 @@ func (t *editTab) unknownKeys(from, to int) map[int]bool {
 
 // ---- rendering ----------------------------------------------------------------
 
-var (
-	edKey     = lipgloss.NewStyle().Foreground(colKey)
-	edString  = lipgloss.NewStyle().Foreground(lipgloss.Color("150"))
-	edNumber  = lipgloss.NewStyle().Foreground(lipgloss.Color("176"))
-	edBool    = lipgloss.NewStyle().Foreground(colWarn)
+var edKey, edString, edNumber, edBool, edComment, edPunct, edAnchor, edPlain, edUnknown, edLineNo, edLineCur, edTilde lipgloss.Style
+
+func buildEditorStyles() {
+	edKey = lipgloss.NewStyle().Foreground(colKey)
+	edString = lipgloss.NewStyle().Foreground(theme.String)
+	edNumber = lipgloss.NewStyle().Foreground(theme.Number)
+	edBool = lipgloss.NewStyle().Foreground(colWarn)
 	edComment = lipgloss.NewStyle().Foreground(colDim).Italic(true)
-	edPunct   = lipgloss.NewStyle().Foreground(colDim)
-	edAnchor  = lipgloss.NewStyle().Foreground(lipgloss.Color("180"))
-	edPlain   = lipgloss.NewStyle().Foreground(colText)
+	edPunct = lipgloss.NewStyle().Foreground(colDim)
+	edAnchor = lipgloss.NewStyle().Foreground(theme.Anchor)
+	edPlain = lipgloss.NewStyle().Foreground(colText)
 	edUnknown = lipgloss.NewStyle().Foreground(colErr).Underline(true)
-	edLineNo  = lipgloss.NewStyle().Foreground(lipgloss.Color("239"))
+	edLineNo = lipgloss.NewStyle().Foreground(theme.LineNo)
 	edLineCur = lipgloss.NewStyle().Foreground(colWarn).Bold(true)
-	edTilde   = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
-)
+	edTilde = lipgloss.NewStyle().Foreground(colBorder)
+}
 
 func tokenStyle(k editor.TokenKind) lipgloss.Style {
 	switch k {
@@ -765,9 +857,9 @@ func (c cellStyle) style() lipgloss.Style {
 	case c.curs:
 		s = s.Reverse(true)
 	case c.sel:
-		s = s.Background(lipgloss.Color("24"))
+		s = s.Background(theme.ButtonOn)
 	case c.match:
-		s = s.Background(lipgloss.Color("58"))
+		s = s.Background(theme.Match)
 	}
 	return s
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"k8s.io/klog/v2"
@@ -24,7 +25,7 @@ func main() {
 	flag.BoolVar(&opts.AllNamespaces, "all-namespaces", false, "start with all namespaces")
 	flag.BoolVar(&opts.AllNamespaces, "A", false, "shorthand for --all-namespaces")
 	flag.StringVar(&opts.Kubeconfig, "kubeconfig", "", "kubeconfig file (default: $KUBECONFIG or ~/.kube/config)")
-	flag.BoolVar(&opts.ReadOnly, "read-only", false, "disable every action that changes the cluster (edit, delete, scale, restart, shell, cordon)")
+	flag.BoolVar(&opts.ReadOnly, "read-only", false, "disable every action that changes the cluster (edit, delete, scale, restart, drain, shells, debug, cordon)")
 	noMouse := flag.Bool("no-mouse", false, "disable mouse support (keeps the terminal's native text selection)")
 	noState := flag.Bool("no-state", false, "do not restore or save the last context, namespace, tabs and sort orders")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -43,6 +44,7 @@ func main() {
 		opts.StatePath = ui.StatePath()
 	}
 	opts.Version = version
+	opts.Config, opts.ConfigErr = ui.LoadConfig(ui.ConfigPath())
 
 	// client-go logs to stderr, which would corrupt the screen.
 	klog.SetOutput(io.Discard)
@@ -63,6 +65,7 @@ func main() {
 		os.Stderr = null
 	}
 	_, err := p.Run()
+	ui.WaitCleanups(10 * time.Second) // node shell pods being deleted
 	os.Stderr = stderr
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kscope:", err)

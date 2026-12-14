@@ -44,6 +44,12 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
 - **Shell** into containers in a tab (a real terminal emulator: colors,
   full-screen programs, mouse, 10,000 lines of scrollback), without needing
   `kubectl`.
+- **Debug containers** (`b`): like `kubectl debug`, an ephemeral container
+  (busybox by default) is added to the pod, sharing the processes of its
+  main container, and a shell opens in it; useful for distroless images.
+- **Shell on a node** (`s` on a node): a privileged pod with the host's PID,
+  network and IPC namespaces is started on the node and `nsenter` gives a
+  root shell; the pod is deleted when the tab is closed.
 - **Built-in YAML editor** with vim keys (normal, insert, visual and line
   visual modes, counts, operators and text objects, registers, undo/redo,
   `.`, search, auto-indent) for viewing (`y`), editing (`e`) and creating
@@ -53,9 +59,38 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   that are missing at that level and of enum and boolean values,
   `kubectl explain`-like documentation (`K`), unknown fields underlined in
   red. `:w` applies with strict server-side validation, `:check` is a dry
-  run; errors show below the text. `E` still opens `$KUBE_EDITOR`/`$EDITOR`.
+  run; errors show below the text. Before applying, `:w` shows the diff
+  between the live object and what the server would store (a server-side
+  dry run) and asks; `:diff` only shows it, `:w!` applies at once.
+  `E` still opens `$KUBE_EDITOR`/`$EDITOR`.
 - **Scale**, rollout **restart**, **delete**, **cordon/uncordon**, all
   behind a confirmation.
+- **Drain** a node (`D`): it is cordoned and its pods are evicted through the
+  Eviction API, so PodDisruptionBudgets are respected (refused evictions are
+  retried); DaemonSet and static pods stay. The confirmation lists what will
+  be evicted and what blocks a normal drain (pods without a controller,
+  emptyDir data); progress is shown live in a tab.
+- **Rollout history and undo** (`h`) for deployments, statefulsets and
+  daemonsets: revisions with their images and change cause; pick one to roll
+  back to it.
+- **CronJobs**: run now (`t`, creates a job from the template), suspend and
+  resume (`S`/`U`).
+- **Secrets decoded** (`D` on a secret): the data decoded from base64,
+  multi-line values as blocks, binary values flagged; values stay hidden
+  until `s` reveals them.
+- **Related objects** (`r`): owners up to the top, what the object owns down
+  to its pods, the services selecting it or the pods it selects, the config
+  maps, secrets, claims and service account it uses, who uses a config map
+  or secret, ingresses routing to a service, the node a pod runs on, the PV
+  of a claim, HPAs; every line can be opened or acted on.
+- **Events of one object** (`v`): a live list of just its events.
+- **Copy** (`ctrl+y`): the name of the selected object; in YAML, describe and
+  logs, the text (or only the lines matching the search). `"+y` yanks to the
+  clipboard in the editor. It uses `pbcopy`, `wl-copy`, `xclip`/`xsel` or
+  `clip.exe` locally, and OSC 52 through the terminal over SSH (tmux and
+  screen included).
+- **Save logs** (`ctrl+s` in a logs tab): everything received, with
+  timestamps and the pod and container of each line, to a file.
 - **Metrics charts** for pods, workloads (deployment, statefulset,
   daemonset, replicaset, job) and nodes: CPU, memory, network in/out and disk
   read/write. With Prometheus (found automatically and queried through the
@@ -123,6 +158,13 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   `--context`, `-n` and `-A` win over it; `--no-state` ignores it.
 - **Read-only mode** (`--read-only`) disables everything that changes the
   cluster: safe for production clusters.
+- **RBAC-aware**: Periscope asks the API server what you may do
+  (SelfSubjectAccessReview, cached per connection) and disables the actions
+  you are not allowed to run, with the reason, instead of failing after the
+  confirmation.
+- **Configuration** (`~/.config/kscope/config.yaml`): color theme (`default`,
+  `light`, `mono`, or any color overridden), key bindings, the images used
+  for debugging; see [Configuration](#configuration).
 
 ## Install
 
@@ -166,7 +208,7 @@ kscope --read-only           # look, don't touch
 | `-n`, `--namespace` | namespace to show (default: the context's namespace) |
 | `-A`, `--all-namespaces` | start with all namespaces |
 | `--kubeconfig` | kubeconfig file (default: `$KUBECONFIG` or `~/.kube/config`) |
-| `--read-only` | disable edit, delete, scale, restart, shell and cordon |
+| `--read-only` | disable every action that changes the cluster (edit, delete, scale, restart, drain, shells, debug…) |
 | `--no-mouse` | keep the terminal's own text selection |
 | `--version` | print the version |
 
@@ -190,13 +232,53 @@ Press `?` inside Periscope for the full list.
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
 | Overview & extensions | sidebar *Cluster* → Overview, Top Nodes, Top Pods · sidebar *Extensions* · `:` lists them too |
 | Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
-| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Nodes | `C`/`U` cordon/uncordon · `D` drain · `s` root shell on the node · `T` top pods |
+| CronJobs, Secrets | cronjob: `t` run now · `S`/`U` suspend/resume · secret: `D` decoded data (`s` shows/hides the values) |
 | Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
-| Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` apply · `:check` dry run · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
-| Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways |
-| Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams |
+| Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` show the diff and apply · `:w!` apply · `:diff` diff only · `:check` dry run · `"+y` yank to the clipboard · `:clip` copy the last yank · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
+| Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · `ctrl+y` copy (the matching lines while searching) |
+| Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
+| Related objects | `enter` open · `r` the relations of the selected object · `a` actions · `R` reload |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
+
+## Configuration
+
+Periscope reads `config.yaml` next to its state file
+(`~/.config/kscope/config.yaml`, `$XDG_CONFIG_HOME/kscope/config.yaml`,
+`%AppData%\kscope\config.yaml` on Windows), or the file named by
+`KSCOPE_CONFIG`. Every setting is optional; an error in the file is shown in
+the status bar and the defaults are used.
+
+```yaml
+theme:
+  name: default          # default, light (light terminals) or mono (terminal colors only)
+  accent: "#ff8800"      # override any color: ANSI 256 number or #rrggbb
+  # dim, border, ok, error, warning, key, text, onAccent, bar, barText,
+  # surface, tab, section, buttonOn, string, number, anchor, lineNumber,
+  # match, diffAdd, diffDelete, diffHunk, podColors: [...]
+
+keys:                    # command or action → key(s); "none" removes the key
+  logs: L
+  delete: ctrl+x, delete
+  quit: ctrl+q
+
+debugImage: nicolaka/netshoot   # ephemeral debug containers (default busybox:1.37)
+nodeShellImage: busybox:1.37    # node shells (needs nsenter)
+nodeShellNamespace: default     # where node shell pods are started
+confirmApply: true              # :w shows the diff and asks before applying
+```
+
+Global commands: `quit`, `help`, `focus`, `toggle-sidebar`, `prev-tab`,
+`next-tab`, `close-tab`, `goto`, `context`, `namespace`, `all-namespaces`,
+`port-forwards`, `reload`.
+Actions on objects: `describe`, `yaml`, `edit`, `edit-external`, `duplicate`,
+`delete`, `logs`, `shell`, `debug`, `port-forward`, `metrics`, `top-pods`,
+`events`, `related`, `copy`, `scale`, `restart`, `history`, `cordon`,
+`uncordon`, `drain`, `node-shell`, `trigger`, `suspend`, `resume`,
+`reconcile`, `sync`, `backup`, `decode`, `vm-start`, `vm-stop`,
+`vm-restart`.
 
 ## Building
 

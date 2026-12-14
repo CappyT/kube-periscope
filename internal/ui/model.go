@@ -38,6 +38,8 @@ type Options struct {
 	Mouse         bool
 	Version       string
 	StatePath     string // session state file; "" keeps nothing
+	Config        *Config
+	ConfigErr     error // shown once connected
 }
 
 // Messages.
@@ -61,6 +63,7 @@ type (
 		err  bool
 	}
 	clearStatusMsg struct{ seq int }
+	permsMsg       struct{} // permissions checked: redraw
 	dirtyMsg       struct{}
 	tickMsg        struct{}
 	cmdMsg         struct{ fn func(m *Model) tea.Cmd } // run fn inside Update
@@ -70,6 +73,10 @@ type (
 type Model struct {
 	opts Options
 	kc   *kube.Kubeconfig
+	cfg  *Config
+	keys keymap
+
+	permQueue []kube.Access // permissions to ask for, found while drawing
 
 	client     *kube.Client
 	catalog    *kube.Catalog
@@ -134,6 +141,12 @@ func New(opts Options) *Model {
 		dirty:       make(chan struct{}, 1),
 	}
 	m.sidebar.init()
+	m.cfg = opts.Config
+	if m.cfg == nil {
+		m.cfg = &Config{}
+	}
+	m.keys = newKeymap(m.cfg)
+	applyTheme(m.cfg.theme())
 	m.state = loadState(opts.StatePath)
 	if m.opts.Context == "" && m.state.Context != "" {
 		if names, _, err := m.kc.Contexts(); err == nil && slices.Contains(names, m.state.Context) {
@@ -291,7 +304,12 @@ func (m *Model) onConnected(msg connectedMsg) tea.Cmd {
 			}
 		}
 	}
-	return tea.Batch(restore, m.detectServices(), m.setStatus("connected to "+m.client.Context, false))
+	status := m.setStatus("connected to "+m.client.Context, false)
+	if m.opts.ConfigErr != nil {
+		status = m.setStatus("configuration: "+m.opts.ConfigErr.Error(), true)
+		m.opts.ConfigErr = nil
+	}
+	return tea.Batch(restore, m.detectServices(), status)
 }
 
 // switchContext closes everything and connects to another context.
@@ -341,7 +359,7 @@ func (m *Model) setNamespace(ns string) tea.Cmd {
 	for _, t := range m.tabs {
 		switch t := t.(type) {
 		case *listTab:
-			if t.res.Namespaced {
+			if t.res.Namespaced && t.fieldSel == "" {
 				t.retarget(m, ns)
 			}
 		case *topTab:

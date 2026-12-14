@@ -91,6 +91,8 @@ func placement(o overlay) placed {
 		return o.placed
 	case *checklist:
 		return o.placed
+	case *diffView:
+		return o.placed
 	}
 	return placed{}
 }

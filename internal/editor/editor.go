@@ -37,10 +37,11 @@ func (p Pos) Before(q Pos) bool { return p.before(q) }
 
 // Result tells the host what a key did.
 type Result struct {
-	Command string // a ":" command to run (w, q, wq, q!, e!, ...)
-	Doc     bool   // K: show the documentation of what is under the cursor
-	Changed bool   // the text changed
-	Moved   bool   // the cursor moved
+	Command   string // a ":" command to run (w, q, wq, q!, e!, ...)
+	Doc       bool   // K: show the documentation of what is under the cursor
+	Changed   bool   // the text changed
+	Moved     bool   // the cursor moved
+	Clipboard string // text yanked or deleted with "+ or "*: the host copies it
 }
 
 // Item is a completion candidate.
@@ -75,6 +76,9 @@ type Editor struct {
 
 	reg      [][]rune // unnamed register
 	regLines bool     // the register holds whole lines
+	regGen   int      // bumps when the register is written
+	regWait  bool     // " was typed: the register name comes next
+	toClip   bool     // the command being typed names the "+ or "* register
 
 	undo, redo []snapshot
 	recording  []string // keys of the change being made, for "."
@@ -465,6 +469,18 @@ func (e *Editor) normalKey(k string) Result {
 			e.mode = Normal
 		}
 		e.pending = ""
+		e.regWait, e.toClip = false, false
+		return Result{}
+	}
+	// "+ and "* name the system clipboard for the next yank or delete;
+	// other registers are not supported (the unnamed one is used).
+	if e.regWait {
+		e.regWait = false
+		e.toClip = k == "+" || k == "*"
+		return Result{}
+	}
+	if k == `"` && (e.pending == "" || isCount(e.pending)) {
+		e.regWait = true
 		return Result{}
 	}
 	if e.pending == "" {
@@ -472,7 +488,24 @@ func (e *Editor) normalKey(k string) Result {
 	}
 	e.cmdKeys = append(e.cmdKeys, k)
 	e.pending += keyToken(k)
-	return e.runPending()
+	gen := e.regGen
+	res := e.runPending()
+	if e.pending == "" && e.toClip {
+		e.toClip = false
+		if e.regGen != gen {
+			res.Clipboard = e.Register()
+		}
+	}
+	return res
+}
+
+func isCount(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // Named keys become single private-use runes in the pending string, so
@@ -1231,6 +1264,21 @@ func (e *Editor) textObject(m string) (Pos, Pos, bool) {
 func (e *Editor) yank(text []rune, lines bool) {
 	e.reg = [][]rune{append([]rune(nil), text...)}
 	e.regLines = lines
+	e.regGen++
+}
+
+// Register returns the text of the unnamed register (whole lines end with
+// a newline).
+func (e *Editor) Register() string {
+	var parts []string
+	for _, l := range e.reg {
+		parts = append(parts, string(l))
+	}
+	s := strings.Join(parts, "\n")
+	if e.regLines && len(e.reg) > 0 {
+		s += "\n"
+	}
+	return s
 }
 
 // lineOp applies an operator to n whole lines from the cursor.
@@ -1307,6 +1355,7 @@ func (e *Editor) yankRange(from, to Pos, linewise, inclusive bool) {
 			lines = append(lines, append([]rune(nil), e.lines[r]...))
 		}
 		e.reg, e.regLines = lines, true
+		e.regGen++
 		return
 	}
 	end := to
@@ -1329,6 +1378,7 @@ func (e *Editor) yankRange(from, to Pos, linewise, inclusive bool) {
 		lines = append(lines, append([]rune(nil), l[a:b]...))
 	}
 	e.reg, e.regLines = lines, false
+	e.regGen++
 }
 
 func (e *Editor) deleteRange(from, to Pos, inclusive bool) {
