@@ -62,7 +62,7 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 			return m.openText(kindDescribe, r, row)
 		}},
 		action{keys: []string{"y"}, label: "YAML", hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
-			return m.openText(kindYAML, r, row)
+			return m.openEditor(r, row, false)
 		}},
 	)
 	if hasMetrics(r) {
@@ -119,7 +119,15 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 		)
 	}
 	if r.Can("update") {
-		as = append(as, action{keys: []string{"e"}, label: "Edit", write: true, hint: true, run: (*Model).edit})
+		as = append(as,
+			action{keys: []string{"e"}, label: "Edit", write: true, hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.openEditor(r, row, true)
+			}},
+			action{keys: []string{"E"}, label: "Edit in $EDITOR", write: true, run: (*Model).edit},
+		)
+	}
+	if r.Can("create") && r.Can("get") {
+		as = append(as, action{keys: []string{"Y"}, label: "Duplicate…", write: true, run: (*Model).duplicate})
 	}
 	if r.Scalable() {
 		as = append(as, action{keys: []string{"S"}, label: "Scale…", write: true, run: (*Model).scale})

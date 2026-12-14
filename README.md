@@ -44,8 +44,18 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
 - **Shell** into containers in a tab (a real terminal emulator: colors,
   full-screen programs, mouse, 10,000 lines of scrollback), without needing
   `kubectl`.
-- **Edit** in your `$KUBE_EDITOR`/`$EDITOR`, **scale**, rollout **restart**,
-  **delete**, **cordon/uncordon**, all behind a confirmation.
+- **Built-in YAML editor** with vim keys (normal, insert, visual and line
+  visual modes, counts, operators and text objects, registers, undo/redo,
+  `.`, search, auto-indent) for viewing (`y`), editing (`e`) and creating
+  resources (`N` or *+ new* in a list, `Y` duplicates an object). It reads
+  the API server's OpenAPI schema, CRDs included: syntax highlighting, the
+  path and type of the field under the cursor, completion of the fields
+  that are missing at that level and of enum and boolean values,
+  `kubectl explain`-like documentation (`K`), unknown fields underlined in
+  red. `:w` applies with strict server-side validation, `:check` is a dry
+  run; errors show below the text. `E` still opens `$KUBE_EDITOR`/`$EDITOR`.
+- **Scale**, rollout **restart**, **delete**, **cordon/uncordon**, all
+  behind a confirmation.
 - **Metrics charts** for pods, workloads (deployment, statefulset,
   daemonset, replicaset, job) and nodes: CPU, memory, network in/out and disk
   read/write. With Prometheus (found automatically and queried through the
@@ -180,10 +190,11 @@ Press `?` inside Periscope for the full list.
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
 | Overview & extensions | sidebar *Cluster* → Overview, Top Nodes, Top Pods · sidebar *Extensions* · `:` lists them too |
 | Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
-| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
 | Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
-| YAML, describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways |
+| Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` apply · `:check` dry run · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
+| Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways |
 | Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
 

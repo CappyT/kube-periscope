@@ -385,3 +385,60 @@ func (c *Client) PutSubresource(ctx context.Context, path string) error {
 	return c.Core.Discovery().RESTClient().Put().AbsPath(path).
 		SetHeader("Content-Type", "application/json").Body([]byte("{}")).Do(ctx).Error()
 }
+
+// SaveYAML creates (create) or updates the object described by text, with
+// strict field validation (unknown or duplicate fields are errors). With
+// dryRun the server validates and admits it without persisting. It returns
+// the object as the server answered.
+func (c *Client) SaveYAML(ctx context.Context, r Resource, ns, text string, create, dryRun bool) (*unstructured.Unstructured, error) {
+	if !dryRun {
+		if err := c.checkWrite(); err != nil {
+			return nil, err
+		}
+	}
+	var obj map[string]any
+	if err := yaml.UnmarshalStrict([]byte(text), &obj); err != nil {
+		return nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	if obj == nil {
+		return nil, fmt.Errorf("the document is empty")
+	}
+	u := &unstructured.Unstructured{Object: obj}
+	if u.GetKind() != "" && u.GetKind() != r.Kind {
+		return nil, fmt.Errorf("kind is %s, this editor is for %s", u.GetKind(), r.Kind)
+	}
+	if u.GetName() == "" && u.GetGenerateName() == "" {
+		return nil, fmt.Errorf("metadata.name is missing")
+	}
+	if r.Namespaced && u.GetNamespace() == "" {
+		u.SetNamespace(ns)
+	}
+	var dr []string
+	if dryRun {
+		dr = []string{metav1.DryRunAll}
+	}
+	if create {
+		return c.ri(r, u.GetNamespace()).Create(ctx, u, metav1.CreateOptions{FieldManager: "kscope", FieldValidation: "Strict", DryRun: dr})
+	}
+	return c.ri(r, u.GetNamespace()).Update(ctx, u, metav1.UpdateOptions{FieldManager: "kscope", FieldValidation: "Strict", DryRun: dr})
+}
+
+// CleanYAML renders an object for editing: without managedFields and,
+// with forCopy, without what the server sets (status, uid, resourceVersion,
+// timestamps), so that it can be created again.
+func CleanYAML(u *unstructured.Unstructured, forCopy bool) (string, error) {
+	obj := u.DeepCopy().Object
+	unstructured.RemoveNestedField(obj, "metadata", "managedFields")
+	if forCopy {
+		for _, f := range []string{"uid", "resourceVersion", "creationTimestamp", "generation", "selfLink", "ownerReferences", "deletionTimestamp", "deletionGracePeriodSeconds"} {
+			unstructured.RemoveNestedField(obj, "metadata", f)
+		}
+		unstructured.RemoveNestedField(obj, "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration")
+		if a, ok, _ := unstructured.NestedMap(obj, "metadata", "annotations"); ok && len(a) == 0 {
+			unstructured.RemoveNestedField(obj, "metadata", "annotations")
+		}
+		delete(obj, "status")
+	}
+	b, err := yaml.Marshal(obj)
+	return string(b), err
+}

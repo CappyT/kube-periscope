@@ -46,6 +46,8 @@ func tabMode(t tab) string {
 		return "DASHBOARD"
 	case *helmTab:
 		return "HELM"
+	case *editTab:
+		return t.modeLabel()
 	}
 	return ""
 }

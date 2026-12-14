@@ -1,0 +1,1031 @@
+package ui
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/dedo1911/kube-periscope/internal/editor"
+	"github.com/dedo1911/kube-periscope/internal/kube"
+)
+
+// editTab views, edits or creates an object in the built-in vim-like
+// editor, with the resource's OpenAPI schema for completion, documentation
+// (K) and unknown-field warnings; :w applies with strict server validation.
+type editTab struct {
+	tabID  int
+	res    kube.Resource
+	ns     string
+	name   string // "" until a new object is created
+	create bool
+
+	ed       *editor.Editor
+	original string
+	loading  bool
+	loadErr  error
+
+	schema    *kube.Schema
+	schemaErr error
+
+	saving bool
+	diag   []string // errors (or the result) of the last save/check
+	diagOK bool
+
+	doc    []string // documentation panel (K)
+	docOff int
+
+	unknownVer int
+	unknown    map[int]bool
+
+	textTop, textLeft, gutter int // layout of the last render, for the mouse
+}
+
+type (
+	editLoadedMsg struct {
+		tab  int
+		text string
+		err  error
+	}
+	editSchemaMsg struct {
+		tab int
+		s   *kube.Schema
+		err error
+	}
+	editSavedMsg struct {
+		tab    int
+		obj    *unstructured.Unstructured
+		err    error
+		dryRun bool
+		quit   bool
+	}
+)
+
+func (t *editTab) id() int { return t.tabID }
+
+func (t *editTab) title() string {
+	switch {
+	case t.create:
+		return "new " + t.res.Kind
+	case t.ed != nil && t.ed.ReadOnly:
+		return "yaml " + t.name
+	}
+	return "edit " + t.name
+}
+
+func (t *editTab) modeLabel() string {
+	switch {
+	case t.create:
+		return "NEW"
+	case t.ed.ReadOnly:
+		return "VIEW"
+	}
+	return "EDIT"
+}
+
+func (t *editTab) boxTitle(m *Model) string {
+	s := t.res.Display()
+	if t.name != "" {
+		s += " · " + t.name
+	} else {
+		s += " · new"
+	}
+	if t.res.Namespaced && t.ns != "" {
+		s += " · " + t.ns
+	}
+	if t.modified() {
+		s += " [+]"
+	}
+	return s
+}
+
+func (t *editTab) close() {}
+
+func (t *editTab) modified() bool {
+	return t.ed != nil && !t.loading && t.ed.Text() != t.original
+}
+
+// ---- opening ----------------------------------------------------------------
+
+// openEditor opens an object in the editor: editable, or read-only (the
+// YAML view). An existing tab for it is reused.
+func (m *Model) openEditor(r kube.Resource, row kube.Row, editable bool) tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	if editable && m.client.ReadOnly {
+		editable = false
+	}
+	for i, tb := range m.tabs {
+		if t, ok := tb.(*editTab); ok && !t.create && t.res.ID() == r.ID() && t.ns == row.Namespace && t.name == row.Name {
+			m.active, m.focus = i, focusMain
+			if editable && t.ed.ReadOnly {
+				t.ed.ReadOnly = false
+				t.ed.Message = "editing"
+			}
+			return nil
+		}
+	}
+	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, name: row.Name, ed: editor.New(""), loading: true}
+	t.ed.ReadOnly = !editable
+	m.addTab(t)
+	return tea.Batch(t.load(m), t.loadSchema(m))
+}
+
+// newResource opens the editor on a template for a new object of r.
+func (m *Model) newResource(r kube.Resource) tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	if !r.Can("create") {
+		return m.setStatus(r.Display()+" cannot be created", true)
+	}
+	t := &editTab{tabID: m.newID(), res: r, ns: m.ns, create: true, ed: editor.New("")}
+	if t.ns == "" && r.Namespaced {
+		t.ns = m.kc.DefaultNamespace(m.client.Context)
+		if t.ns == "" {
+			t.ns = "default"
+		}
+	}
+	text := ""
+	if _, ok := curatedTemplates[r.ID()]; ok {
+		text = templateFor(r, t.ns, nil)
+	} else {
+		t.loading = true // the template needs the schema
+	}
+	t.ed.Reset(text)
+	t.original = t.ed.Text()
+	m.addTab(t)
+	if m.client.ReadOnly {
+		t.ed.Message = "read-only mode: the object cannot be created"
+	}
+	return t.loadSchema(m)
+}
+
+// duplicate opens the editor on a copy of an object, to create a new one.
+func (m *Model) duplicate(r kube.Resource, row kube.Row) tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, create: true, ed: editor.New(""), loading: true}
+	m.addTab(t)
+	c, id := m.client, t.tabID
+	return tea.Batch(func() tea.Msg {
+		ctx, cancel := contextTimeout(15 * time.Second)
+		defer cancel()
+		u, err := c.Get(ctx, r, row.Namespace, row.Name)
+		if err != nil {
+			return editLoadedMsg{tab: id, err: err}
+		}
+		u.SetName(row.Name + "-copy")
+		text, err := kube.CleanYAML(u, true)
+		return editLoadedMsg{tab: id, text: text, err: err}
+	}, t.loadSchema(m))
+}
+
+func (t *editTab) load(m *Model) tea.Cmd {
+	c, r, ns, name, id := m.client, t.res, t.ns, t.name, t.tabID
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(15 * time.Second)
+		defer cancel()
+		u, err := c.Get(ctx, r, ns, name)
+		if err != nil {
+			return editLoadedMsg{tab: id, err: err}
+		}
+		text, err := kube.CleanYAML(u, false)
+		return editLoadedMsg{tab: id, text: text, err: err}
+	}
+}
+
+func (t *editTab) loadSchema(m *Model) tea.Cmd {
+	c, r, id := m.client, t.res, t.tabID
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(20 * time.Second)
+		defer cancel()
+		s, err := c.SchemaFor(ctx, schema.GroupVersionKind{Group: r.Group, Version: r.Version, Kind: r.Kind})
+		return editSchemaMsg{tab: id, s: s, err: err}
+	}
+}
+
+func (m *Model) editTabByID(id int) *editTab {
+	t, _ := m.tabByID(id).(*editTab)
+	return t
+}
+
+func (m *Model) onEditLoaded(msg editLoadedMsg) tea.Cmd {
+	t := m.editTabByID(msg.tab)
+	if t == nil {
+		return nil
+	}
+	t.loading = false
+	t.loadErr = msg.err
+	if msg.err != nil {
+		t.diag, t.diagOK = []string{msg.err.Error()}, false
+		return nil
+	}
+	cur := t.ed.Cursor()
+	if t.original != "" || t.ed.Text() != "\n" {
+		t.ed.SetText(msg.text) // a reload keeps the undo history
+	} else {
+		t.ed.Reset(msg.text)
+	}
+	t.ed.SetCursor(cur)
+	t.original = t.ed.Text()
+	return nil
+}
+
+func (m *Model) onEditSchema(msg editSchemaMsg) tea.Cmd {
+	t := m.editTabByID(msg.tab)
+	if t == nil {
+		return nil
+	}
+	t.schema, t.schemaErr = msg.s, msg.err
+	t.unknown = nil
+	if t.create && t.loading && t.ed.Text() == "\n" {
+		t.loading = false
+		t.ed.Reset(templateFor(t.res, t.ns, msg.s))
+		t.original = t.ed.Text()
+	}
+	return nil
+}
+
+// ---- keys ---------------------------------------------------------------------
+
+func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
+	ks := k.String()
+	if m.prefix { // ctrl+g then a Periscope key
+		m.prefix = false
+		if ks == PrefixKey {
+			return true, nil
+		}
+		return false, nil
+	}
+	switch {
+	case ks == PrefixKey:
+		m.prefix = true
+		return true, nil
+	case ks == "ctrl+left" || ks == "ctrl+right" || k.Alt && k.Type == tea.KeyRunes:
+		return false, nil
+	}
+	if t.loading {
+		return true, nil
+	}
+	if t.doc != nil {
+		switch ks {
+		case "esc", "q", "K":
+			t.doc = nil
+			return true, nil
+		case "j", "down":
+			t.docOff++
+			return true, nil
+		case "k", "up":
+			t.docOff = max(t.docOff-1, 0)
+			return true, nil
+		case "ctrl+d", "pgdown":
+			t.docOff += 10
+			return true, nil
+		case "ctrl+u", "pgup":
+			t.docOff = max(t.docOff-10, 0)
+			return true, nil
+		}
+		t.doc = nil
+	}
+	if k.Paste {
+		t.ed.Paste(string(k.Runes))
+		return true, nil
+	}
+	if ks == "ctrl+@" || ks == "ctrl+ " || ks == "ctrl+space" || (ks == "ctrl+n" || ks == "ctrl+p") && len(t.ed.Items) == 0 && t.ed.Mode() == editor.Insert {
+		if t.ed.Mode() == editor.Insert {
+			t.complete(m, true)
+			return true, nil
+		}
+	}
+	hadPopup := len(t.ed.Items) > 0
+	res := t.ed.Key(ks)
+	var cmd tea.Cmd
+	if res.Command != "" {
+		cmd = t.exCommand(m, res.Command)
+	}
+	if res.Doc {
+		t.showDoc()
+	}
+	if t.ed.Mode() == editor.Insert && (res.Changed && len(ks) <= 1 || ks == "backspace" || hadPopup && res.Changed) {
+		t.complete(m, false)
+	} else if t.ed.Mode() != editor.Insert {
+		t.ed.Items = nil
+	}
+	return true, cmd
+}
+
+// exCommand runs the ":" commands the editor hands over.
+func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
+	name, arg, _ := strings.Cut(c, " ")
+	switch name {
+	case "w", "write", "up", "update":
+		return t.save(m, false, false)
+	case "wq", "x", "xit", "exit":
+		if name == "x" && !t.modified() && !t.create {
+			return t.closeSelf(m)
+		}
+		return t.save(m, false, true)
+	case "q", "quit", "close":
+		if t.modified() {
+			t.ed.Message = "E37: No write since last change (add ! to override)"
+			return nil
+		}
+		return t.closeSelf(m)
+	case "q!", "quit!":
+		return t.closeSelf(m)
+	case "e!", "edit!":
+		if t.create {
+			t.ed.Message = "nothing to reload: the object does not exist yet"
+			return nil
+		}
+		t.diag = nil
+		t.loading = true
+		return t.load(m)
+	case "e", "edit":
+		if m.client != nil && m.client.ReadOnly {
+			t.ed.Message = "read-only mode: editing is disabled"
+			return nil
+		}
+		t.ed.ReadOnly = false
+		t.ed.Message = "editing: :w applies, :q! discards"
+		return nil
+	case "check", "validate", "dry", "dryrun":
+		return t.save(m, true, false)
+	case "explain":
+		if arg != "" {
+			path := strings.Split(strings.ReplaceAll(strings.TrimPrefix(arg, "."), "[]", ".[]"), ".")
+			var clean []string
+			for _, p := range path {
+				if p != "" {
+					clean = append(clean, p)
+				}
+			}
+			t.showDocFor(clean)
+		} else {
+			t.showDoc()
+		}
+		return nil
+	case "set":
+		if arg == "ro" || arg == "readonly" {
+			t.ed.ReadOnly = true
+			return nil
+		}
+	}
+	t.ed.Message = "E492: Not an editor command: " + c
+	return nil
+}
+
+func (t *editTab) closeSelf(m *Model) tea.Cmd {
+	for i, tb := range m.tabs {
+		if tb == t {
+			m.closeTab(i)
+			break
+		}
+	}
+	return nil
+}
+
+// ---- save ---------------------------------------------------------------------
+
+func (t *editTab) save(m *Model, dryRun, quit bool) tea.Cmd {
+	if m.client == nil || t.saving || t.loading {
+		return nil
+	}
+	if t.ed.ReadOnly && !dryRun {
+		t.ed.Message = "view only: run :edit to edit"
+		return nil
+	}
+	if m.client.ReadOnly && !dryRun {
+		t.ed.Message = kube.ErrReadOnly.Error() + " (:check validates without saving)"
+		return nil
+	}
+	if !dryRun && !t.create && !t.modified() {
+		t.ed.Message = "no changes"
+		if quit {
+			return t.closeSelf(m)
+		}
+		return nil
+	}
+	t.saving = true
+	c, r, ns, text, create, id := m.client, t.res, t.ns, t.ed.Text(), t.create, t.tabID
+	if dryRun {
+		t.ed.Message = "validating…"
+	} else {
+		t.ed.Message = "saving…"
+	}
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(20 * time.Second)
+		defer cancel()
+		obj, err := c.SaveYAML(ctx, r, ns, text, create, dryRun)
+		return editSavedMsg{tab: id, obj: obj, err: err, dryRun: dryRun, quit: quit}
+	}
+}
+
+func (m *Model) onEditSaved(msg editSavedMsg) tea.Cmd {
+	t := m.editTabByID(msg.tab)
+	if t == nil {
+		return nil
+	}
+	t.saving = false
+	if msg.err != nil {
+		t.diag, t.diagOK = errorLines(msg.err.Error()), false
+		if strings.Contains(msg.err.Error(), "has been modified") {
+			t.diag = append(t.diag, "The object changed on the server: :e! reloads it (your changes are lost; u undoes the reload).")
+		}
+		t.ed.Message = "failed: see the errors below"
+		if line := yamlErrorLine(msg.err.Error()); line > 0 {
+			t.ed.SetCursor(editor.Pos{Row: line - 1})
+		}
+		return nil
+	}
+	if msg.dryRun {
+		t.diag, t.diagOK = []string{"The server accepts this object (dry run: nothing was saved)."}, true
+		t.ed.Message = "valid"
+		return nil
+	}
+	t.diag = nil
+	verb := "saved"
+	if t.create {
+		verb = "created"
+		t.create = false
+		t.name, t.ns = msg.obj.GetName(), msg.obj.GetNamespace()
+	}
+	if text, err := kube.CleanYAML(msg.obj, false); err == nil {
+		cur := t.ed.Cursor()
+		t.ed.SetText(text) // resourceVersion and defaults from the server
+		t.ed.SetCursor(cur)
+		t.original = t.ed.Text()
+	}
+	status := m.setStatus(fmt.Sprintf("%s/%s %s", strings.ToLower(t.res.Kind), t.name, verb), false)
+	t.ed.Message = verb
+	if msg.quit {
+		t.closeSelf(m)
+	}
+	return status
+}
+
+func errorLines(s string) []string {
+	s = strings.ReplaceAll(s, "; ", "\n")
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// yamlErrorLine finds "line N" in a YAML parse error.
+func yamlErrorLine(s string) int {
+	i := strings.Index(s, "line ")
+	if i < 0 || !strings.Contains(s, "YAML") && !strings.Contains(s, "yaml") {
+		return 0
+	}
+	j := i + 5
+	k := j
+	for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+		k++
+	}
+	n, _ := strconv.Atoi(s[j:k])
+	return n
+}
+
+// ---- schema-aware help ------------------------------------------------------
+
+// cursorPath is the path of the field under the cursor.
+func (t *editTab) cursorPath() []string {
+	lines := t.ed.Lines()
+	cur := t.ed.Cursor()
+	li := editor.ParseLine(lines[cur.Row])
+	if li.HasKey {
+		ctx := editor.ContextAt(lines, cur.Row, li.KeyCol)
+		return append(append([]string(nil), ctx.Path...), li.Key)
+	}
+	col := cur.Col
+	if !li.Blank {
+		col = li.KeyCol
+	}
+	return editor.ContextAt(lines, cur.Row, col).Path
+}
+
+func (t *editTab) showDoc() { t.showDocFor(t.cursorPath()) }
+
+func (t *editTab) showDocFor(path []string) {
+	if t.schema == nil {
+		if t.schemaErr != nil {
+			t.ed.Message = "no schema: " + t.schemaErr.Error()
+		} else {
+			t.ed.Message = "the schema is still loading"
+		}
+		return
+	}
+	s := t.schema.Lookup(path)
+	if s == nil {
+		t.ed.Message = "no documentation for " + editor.PathString(path)
+		return
+	}
+	name := editor.PathString(path)
+	if name == "" {
+		name = t.res.Kind
+	} else {
+		name = t.res.Kind + "." + name
+	}
+	t.doc = strings.Split(strings.TrimRight(kube.Explain(name, s), "\n"), "\n")
+	t.docOff = 0
+}
+
+// fieldInfo describes the field under the cursor for the status line.
+func (t *editTab) fieldInfo() string {
+	if t.schema == nil {
+		return ""
+	}
+	path := t.cursorPath()
+	if len(path) == 0 {
+		return ""
+	}
+	s := t.schema.Lookup(path)
+	if s == nil {
+		return editor.PathString(path)
+	}
+	return editor.PathString(path) + " " + s.TypeName()
+}
+
+// complete fills the completion popup for the cursor position.
+func (t *editTab) complete(m *Model, manual bool) {
+	if t.schema == nil || t.ed.Mode() != editor.Insert {
+		return
+	}
+	lines := t.ed.Lines()
+	cur := t.ed.Cursor()
+	line := lines[cur.Row]
+	li := editor.ParseLine(line)
+	word, from := t.ed.WordBefore()
+
+	// value completion: after "key: "
+	if li.HasKey && cur.Col >= li.KeyEnd {
+		ctx := editor.ContextAt(lines, cur.Row, li.KeyCol)
+		path := append(append([]string(nil), ctx.Path...), li.Key)
+		s := t.schema.Lookup(path)
+		var values []string
+		switch {
+		case len(path) == 1 && li.Key == "kind":
+			values = []string{t.res.Kind}
+		case len(path) == 1 && li.Key == "apiVersion":
+			v := t.res.Version
+			if t.res.Group != "" {
+				v = t.res.Group + "/" + v
+			}
+			values = []string{v}
+		case s != nil && len(s.Enum) > 0:
+			values = s.Enum
+		case s != nil && s.Type == "boolean":
+			values = []string{"true", "false"}
+		}
+		var items []editor.Item
+		for _, v := range values {
+			if word == "" || strings.HasPrefix(strings.ToLower(v), strings.ToLower(word)) && v != word {
+				items = append(items, editor.Item{Label: v, Insert: v})
+			}
+		}
+		if !manual && word == "" && cur.Col != li.KeyEnd+1 {
+			items = nil
+		}
+		t.ed.SetCompletion(items, from)
+		return
+	}
+
+	// key completion: the word must be the start of the line's content
+	keyCol := li.KeyCol
+	if li.Blank || strings.TrimSpace(string(line[min(li.KeyCol, len(line)):])) == "" {
+		keyCol = cur.Col
+	}
+	if from != keyCol || li.HasKey && cur.Col > li.KeyEnd-1 {
+		t.ed.SetCompletion(nil, from)
+		return
+	}
+	if word == "" && !manual {
+		t.ed.SetCompletion(nil, from)
+		return
+	}
+	ctx := editor.ContextAt(lines, cur.Row, keyCol)
+	if ctx.InScalar {
+		t.ed.SetCompletion(nil, from)
+		return
+	}
+	s := t.schema.Lookup(ctx.Path)
+	if s == nil || len(s.Properties) == 0 {
+		t.ed.SetCompletion(nil, from)
+		return
+	}
+	have := map[string]bool{}
+	for _, k := range editor.Siblings(lines, cur.Row, keyCol) {
+		have[k] = true
+	}
+	lw := strings.ToLower(word)
+	type cand struct {
+		item   editor.Item
+		prefix bool
+		req    bool
+	}
+	var cs []cand
+	for _, f := range s.Fields() {
+		if have[f] || f == word {
+			continue
+		}
+		lf := strings.ToLower(f)
+		prefix := strings.HasPrefix(lf, lw)
+		if !prefix && !strings.Contains(lf, lw) {
+			continue
+		}
+		p := s.Properties[f]
+		detail := p.TypeName()
+		req := s.IsRequired(f)
+		if req {
+			detail += " required"
+		}
+		cs = append(cs, cand{editor.Item{Label: f, Detail: detail, Insert: keyInsert(f, p)}, prefix, req})
+	}
+	sort.SliceStable(cs, func(i, j int) bool {
+		if cs[i].prefix != cs[j].prefix {
+			return cs[i].prefix
+		}
+		if cs[i].req != cs[j].req {
+			return cs[i].req
+		}
+		return false
+	})
+	items := make([]editor.Item, 0, len(cs))
+	for _, c := range cs {
+		items = append(items, c.item)
+	}
+	t.ed.SetCompletion(items, from)
+}
+
+// keyInsert is what accepting a key inserts: the key and the start of its
+// value (a nested block for objects and lists).
+func keyInsert(f string, s *kube.Schema) string {
+	switch {
+	case s == nil:
+		return f + ": "
+	case s.Type == "array":
+		return f + ":\n- "
+	case s.IsObject():
+		return f + ":\n  "
+	}
+	return f + ": "
+}
+
+// unknownKeys marks the rows whose key the schema does not allow.
+func (t *editTab) unknownKeys(from, to int) map[int]bool {
+	if t.schema == nil {
+		return nil
+	}
+	if t.unknown == nil || t.unknownVer != t.ed.Version() {
+		t.unknown, t.unknownVer = map[int]bool{}, t.ed.Version()
+	}
+	lines := t.ed.Lines()
+	for r := from; r < to && r < len(lines); r++ {
+		if _, done := t.unknown[r]; done {
+			continue
+		}
+		li := editor.ParseLine(lines[r])
+		bad := false
+		if li.HasKey {
+			ctx := editor.ContextAt(lines, r, li.KeyCol)
+			if !ctx.InScalar {
+				if parent := t.schema.Lookup(ctx.Path); parent != nil && parent.Unknown(li.Key) {
+					bad = true
+				}
+			}
+		}
+		t.unknown[r] = bad
+	}
+	return t.unknown
+}
+
+// ---- rendering ----------------------------------------------------------------
+
+var (
+	edKey     = lipgloss.NewStyle().Foreground(colKey)
+	edString  = lipgloss.NewStyle().Foreground(lipgloss.Color("150"))
+	edNumber  = lipgloss.NewStyle().Foreground(lipgloss.Color("176"))
+	edBool    = lipgloss.NewStyle().Foreground(colWarn)
+	edComment = lipgloss.NewStyle().Foreground(colDim).Italic(true)
+	edPunct   = lipgloss.NewStyle().Foreground(colDim)
+	edAnchor  = lipgloss.NewStyle().Foreground(lipgloss.Color("180"))
+	edPlain   = lipgloss.NewStyle().Foreground(colText)
+	edUnknown = lipgloss.NewStyle().Foreground(colErr).Underline(true)
+	edLineNo  = lipgloss.NewStyle().Foreground(lipgloss.Color("239"))
+	edLineCur = lipgloss.NewStyle().Foreground(colWarn).Bold(true)
+	edTilde   = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
+)
+
+func tokenStyle(k editor.TokenKind) lipgloss.Style {
+	switch k {
+	case editor.TokKey:
+		return edKey
+	case editor.TokString:
+		return edString
+	case editor.TokNumber:
+		return edNumber
+	case editor.TokBool:
+		return edBool
+	case editor.TokComment:
+		return edComment
+	case editor.TokPunct, editor.TokDoc:
+		return edPunct
+	case editor.TokAnchor:
+		return edAnchor
+	}
+	return edPlain
+}
+
+type cellStyle struct {
+	tok              editor.TokenKind
+	unknown          bool
+	sel, match, curs bool
+}
+
+func (c cellStyle) style() lipgloss.Style {
+	s := tokenStyle(c.tok)
+	if c.unknown && c.tok == editor.TokKey {
+		s = edUnknown
+	}
+	switch {
+	case c.curs:
+		s = s.Reverse(true)
+	case c.sel:
+		s = s.Background(lipgloss.Color("24"))
+	case c.match:
+		s = s.Background(lipgloss.Color("58"))
+	}
+	return s
+}
+
+func (t *editTab) lines(m *Model, w, h int, focused bool) []string {
+	if t.loading {
+		return []string{styleDim.Render("loading…")}
+	}
+	ed := t.ed
+	// panels below the text: documentation, diagnostics, status line
+	docH := 0
+	if t.doc != nil {
+		docH = min(max(h/2, 6), len(wrapDoc(t.doc, w))+1)
+	}
+	diagH := 0
+	if len(t.diag) > 0 {
+		diagH = min(len(t.diag), 6) + 1
+	}
+	textH := max(h-1-docH-diagH, 1)
+	nlines := len(ed.Lines())
+	gutter := len(strconv.Itoa(nlines)) + 2
+	textW := max(w-gutter, 1)
+	top, left := ed.Scroll(textH, textW)
+	t.textTop, t.textLeft, t.gutter = top, left, gutter
+
+	cur := ed.Cursor()
+	selFrom, selTo, selLines, selOK := ed.Selection()
+	unknown := t.unknownKeys(top, top+textH)
+	out := make([]string, 0, h)
+	for i := 0; i < textH; i++ {
+		r := top + i
+		if r >= nlines {
+			out = append(out, strings.Repeat(" ", gutter-1)+edTilde.Render("~"))
+			continue
+		}
+		num := fmt.Sprintf("%*d ", gutter-1, r+1)
+		if r == cur.Row {
+			num = edLineCur.Render(num)
+		} else {
+			num = edLineNo.Render(num)
+		}
+		line := ed.Line(r)
+		toks := editor.Highlight(line)
+		matches := ed.Matches(r)
+		cells := make([]cellStyle, 0, textW)
+		var runes []rune
+		for c := left; c < left+textW; c++ {
+			ch := ' '
+			if c < len(line) {
+				ch = line[c]
+			} else if !(focused && r == cur.Row && c == cur.Col) {
+				break
+			}
+			cs := cellStyle{tok: editor.TokPlain}
+			for _, tk := range toks {
+				if c >= tk.Start && c < tk.End {
+					cs.tok = tk.Kind
+					break
+				}
+			}
+			cs.unknown = unknown[r]
+			for _, mt := range matches {
+				if c >= mt[0] && c < mt[1] {
+					cs.match = true
+				}
+			}
+			if selOK {
+				p := editor.Pos{Row: r, Col: c}
+				if selLines {
+					cs.sel = r >= selFrom.Row && r <= selTo.Row
+				} else {
+					cs.sel = !p.Before(selFrom) && !selTo.Before(p)
+				}
+			}
+			cs.curs = focused && r == cur.Row && c == cur.Col && ed.Mode() != editor.Command && ed.Mode() != editor.Search
+			cells = append(cells, cs)
+			runes = append(runes, ch)
+		}
+		var b strings.Builder
+		for j := 0; j < len(cells); {
+			k := j
+			for k < len(cells) && cells[k] == cells[j] {
+				k++
+			}
+			b.WriteString(cells[j].style().Render(string(runes[j:k])))
+			j = k
+		}
+		out = append(out, num+b.String())
+	}
+
+	// completion popup
+	if len(ed.Items) > 0 && focused {
+		pop := t.popup(textW)
+		y := cur.Row - top + 1
+		if y+len(pop) > textH && cur.Row-top-len(pop) >= 0 {
+			y = cur.Row - top - len(pop)
+		}
+		x := gutter + max(ed.CompFrom()-left, 0)
+		x = min(x, max(w-lipgloss.Width(pop[0]), 0))
+		out = overlayAt(out, pop, x, y)
+	}
+
+	if docH > 0 {
+		out = append(out, styleSection.Render(fit("─ explain "+strings.Repeat("─", w), w)))
+		doc := wrapDoc(t.doc, w)
+		t.docOff = min(t.docOff, max(len(doc)-(docH-1), 0))
+		for i := 0; i < docH-1; i++ {
+			if j := t.docOff + i; j < len(doc) {
+				l := doc[j]
+				if strings.HasPrefix(l, "FIELD:") || l == "DESCRIPTION:" || l == "FIELDS:" || strings.HasPrefix(l, "ENUM:") || strings.HasPrefix(l, "DEFAULT:") {
+					l = styleTitle.Render(l)
+				} else if strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, "    ") {
+					l = edKey.Render(l)
+				}
+				out = append(out, fit(l, w))
+			} else {
+				out = append(out, "")
+			}
+		}
+	}
+	if diagH > 0 {
+		head := styleErr.Render("─ errors ")
+		if t.diagOK {
+			head = styleOK.Render("─ check ")
+		}
+		out = append(out, head+styleDim.Render(strings.Repeat("─", w)))
+		for i := 0; i < diagH-1; i++ {
+			st := styleErr
+			if t.diagOK {
+				st = styleOK
+			}
+			out = append(out, st.Render(fit(t.diag[i], w)))
+		}
+	}
+	out = append(out, t.statusLine(m, w))
+	return out
+}
+
+func (t *editTab) popup(maxW int) []string {
+	items := t.ed.Items
+	const shown = 8
+	start := 0
+	if t.ed.Selected >= shown {
+		start = t.ed.Selected - shown + 1
+	}
+	end := min(start+shown, len(items))
+	lw, dw := 0, 0
+	for _, it := range items[start:end] {
+		lw = max(lw, len([]rune(it.Label)))
+		dw = max(dw, len([]rune(it.Detail)))
+	}
+	width := min(lw+dw+4, max(maxW-2, 20), 70)
+	var out []string
+	for i := start; i < end; i++ {
+		it := items[i]
+		text := " " + it.Label + strings.Repeat(" ", max(lw-len([]rune(it.Label)), 0)) + "  " + it.Detail
+		text = fit(text, width)
+		if i == t.ed.Selected {
+			out = append(out, styleSelFocus.Render(text))
+		} else {
+			out = append(out, styleTopItem.Render(text))
+		}
+	}
+	if len(items) > shown {
+		out = append(out, styleTop.Render(fit(fmt.Sprintf(" %d/%d", t.ed.Selected+1, len(items)), width)))
+	}
+	return out
+}
+
+func (t *editTab) statusLine(m *Model, w int) string {
+	ed := t.ed
+	switch ed.Mode() {
+	case editor.Command:
+		return fit(":"+ed.Input()+"█", w)
+	case editor.Search:
+		p := "/"
+		if ed.SearchBack() {
+			p = "?"
+		}
+		return fit(p+ed.Input()+"█", w)
+	}
+	mode := ed.Mode().String()
+	if ed.ReadOnly && ed.Mode() == editor.Normal {
+		mode = "VIEW"
+	}
+	badge := styleMode.Render(mode)
+	if ed.Mode() == editor.Insert {
+		badge = stylePref.Render(mode)
+	}
+	mid := ""
+	switch {
+	case ed.Message != "":
+		mid = styleWarn.Render(ed.Message)
+	case t.schemaErr != nil:
+		mid = styleDim.Render("no schema: " + t.schemaErr.Error())
+	default:
+		mid = styleYKey.Render(t.fieldInfo())
+	}
+	cur := ed.Cursor()
+	right := fmt.Sprintf(" %s %d:%d ", ed.Pending(), cur.Row+1, cur.Col+1)
+	if t.modified() {
+		right = " [+]" + right
+	}
+	if t.saving {
+		right = " …" + right
+	}
+	left := badge + " " + mid
+	space := w - lipgloss.Width(left) - lipgloss.Width(right)
+	if space < 1 {
+		left = fit(left, max(w-lipgloss.Width(right)-1, 0))
+		space = 1
+	}
+	return left + strings.Repeat(" ", space) + styleDim.Render(right)
+}
+
+func (t *editTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
+	if t.loading {
+		return nil
+	}
+	switch e.Button {
+	case tea.MouseButtonWheelUp:
+		t.ed.ScrollBy(-3)
+	case tea.MouseButtonWheelDown:
+		t.ed.ScrollBy(3)
+	case tea.MouseButtonLeft:
+		if e.Action != tea.MouseActionPress {
+			return nil
+		}
+		if y < t.ed.Height {
+			t.ed.SetCursor(editor.Pos{Row: t.textTop + y, Col: t.textLeft + max(x-t.gutter, 0)})
+			t.ed.Items = nil
+		}
+	}
+	return nil
+}
+
+func (t *editTab) hints(m *Model) []string {
+	h := []string{keyHint(":w", "save"), keyHint(":q", "close"), keyHint("K", "explain"), keyHint("ctrl+space", "complete"), keyHint(":check", "validate")}
+	if t.ed != nil && t.ed.ReadOnly {
+		h = []string{keyHint(":edit", "edit"), keyHint("K", "explain"), keyHint("/", "search"), keyHint(":q", "close")}
+	}
+	return append(h, keyHint(PrefixKey, "Periscope keys"))
+}
+
+// wrapDoc wraps documentation lines to w cells, keeping their indentation.
+func wrapDoc(lines []string, w int) []string {
+	var out []string
+	for _, l := range lines {
+		l = strings.ReplaceAll(l, "\t", "    ")
+		ind := len(l) - len(strings.TrimLeft(l, " "))
+		body := strings.TrimLeft(l, " ")
+		if ind+len(body) <= w || w-ind < 20 {
+			out = append(out, l)
+			continue
+		}
+		for _, wl := range strings.Split(ansi.Wordwrap(body, w-ind, " "), "\n") {
+			out = append(out, strings.Repeat(" ", ind)+wl)
+		}
+	}
+	return out
+}

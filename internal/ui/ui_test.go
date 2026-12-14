@@ -181,7 +181,8 @@ func TestRightClickOpensMenu(t *testing.T) {
 	var labels []string
 	for _, it := range mn.items {
 		labels = append(labels, it.label)
-		if (it.label == "Delete" || it.label == "Edit" || it.label == "Shell") != it.disabled {
+		write := it.label == "Delete" || it.label == "Edit" || it.label == "Edit in $EDITOR" || it.label == "Shell" || it.label == "Duplicate…"
+		if write != it.disabled {
 			t.Errorf("%s disabled=%v in read-only mode", it.label, it.disabled)
 		}
 	}

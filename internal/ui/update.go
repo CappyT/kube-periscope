@@ -50,6 +50,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.loaded(msg.text, msg.err)
 		}
 		return m, nil
+	case editLoadedMsg:
+		return m, m.onEditLoaded(msg)
+	case editSchemaMsg:
+		return m, m.onEditSchema(msg)
+	case editSavedMsg:
+		return m, m.onEditSaved(msg)
 	case extDetectedMsg:
 		if msg.client == m.client {
 			m.alertmanager, m.opencost, m.linstor = msg.alertmanager, msg.opencost, msg.linstor

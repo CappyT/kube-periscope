@@ -404,6 +404,12 @@ func (l *listTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		l.xoff = min(l.xoff+8, l.maxX)
 	case "w":
 		l.toggleWide()
+	case "N":
+		if m.catalog != nil {
+			if r, ok := m.catalog.Find(l.res.ID()); ok {
+				return true, m.newResource(r)
+			}
+		}
 	case "o":
 		l.cycleSort()
 	case "O":
@@ -439,6 +445,9 @@ func (l *listTab) hints(m *Model) []string {
 		}
 	}
 	h = append(h, keyHint("/", "filter"), keyHint("w", "wide"))
+	if l.extra == nil && l.res.Can("create") && !m.opts.ReadOnly {
+		h = append(h, keyHint("N", "new"))
+	}
 	if l.maxX > 0 {
 		h = append(h, keyHint("←→", "scroll"))
 	}
@@ -497,6 +506,9 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 		{label: "wide", on: l.wide, act: func(m *Model) tea.Cmd { l.toggleWide(); return nil }},
 		{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenu(l, -1, -1) }},
 	}...)
+	if l.extra == nil && l.res.Can("create") && !m.opts.ReadOnly {
+		l.buttons = append(l.buttons, button{label: "+ new", act: func(m *Model) tea.Cmd { return m.newResource(l.res) }})
+	}
 	var bar string
 	if l.filtering {
 		// the filter input replaces its button

@@ -158,10 +158,10 @@ func (t *textTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	}
 	switch k.String() {
 	case "e":
-		return true, m.edit(t.res, t.row())
+		return true, m.openEditor(t.res, t.row(), true)
 	case "y":
 		if t.kind == kindDescribe {
-			return true, m.openText(kindYAML, t.res, t.row())
+			return true, m.openEditor(t.res, t.row(), false)
 		}
 	case "d":
 		if t.kind == kindYAML {
@@ -208,7 +208,7 @@ func (t *textTab) lines(m *Model, w, h int, focused bool) []string {
 	if t.loader != nil {
 		// custom content: reload, wrap and search only
 	} else if !m.opts.ReadOnly {
-		t.buttons = append(t.buttons, button{label: "✎ edit", act: func(m *Model) tea.Cmd { return m.edit(t.res, t.row()) }})
+		t.buttons = append(t.buttons, button{label: "✎ edit", act: func(m *Model) tea.Cmd { return m.openEditor(t.res, t.row(), true) }})
 	}
 	other := "describe"
 	if t.kind == kindDescribe {
@@ -218,7 +218,7 @@ func (t *textTab) lines(m *Model, w, h int, focused bool) []string {
 		t.buttons = append(t.buttons,
 			button{label: other, act: func(m *Model) tea.Cmd {
 				if t.kind == kindDescribe {
-					return m.openText(kindYAML, t.res, t.row())
+					return m.openEditor(t.res, t.row(), false)
 				}
 				return m.openText(kindDescribe, t.res, t.row())
 			}},
