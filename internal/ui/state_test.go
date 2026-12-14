@@ -78,8 +78,9 @@ func TestBrokenStateFile(t *testing.T) {
 
 func TestStatePath(t *testing.T) {
 	t.Setenv("KSCOPE_STATE", "")
-	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg")
-	if p := StatePath(); p != filepath.Join("/tmp/xdg", "kscope", "state.json") {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if p := StatePath(); p != filepath.Join(xdg, "kscope", "state.json") {
 		t.Errorf("xdg %s", p)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -87,8 +88,8 @@ func TestStatePath(t *testing.T) {
 	if p := StatePath(); runtime.GOOS != "windows" && p != filepath.Join(home, ".config", "kscope", "state.json") {
 		t.Errorf("default %s", p)
 	}
-	t.Setenv("KSCOPE_STATE", "/x/s.json")
-	if StatePath() != "/x/s.json" {
+	t.Setenv("KSCOPE_STATE", filepath.Join(xdg, "s.json"))
+	if StatePath() != filepath.Join(xdg, "s.json") {
 		t.Error("KSCOPE_STATE")
 	}
 }
