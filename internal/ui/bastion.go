@@ -108,8 +108,8 @@ func (m *Model) bastionConnect(name string) tea.Cmd {
 	if err != nil {
 		return m.errStatus(err)
 	}
-	return tea.Exec(cmd, func(err error) tea.Msg {
+	return m.handOver(tea.Exec(cmd, func(err error) tea.Msg {
 		ok := "tunnel of " + name + " open"
 		return bastionDoneMsg{ok: ok, err: err}
-	})
+	}))
 }

@@ -346,7 +346,7 @@ func (m *Model) editKubeconfigFile(r kube.Resource, row kube.Row) tea.Cmd {
 	}
 	argv := append(editorCommand(), file)
 	cmd := exec.Command(argv[0], argv[1:]...)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return kubeconfigEditedMsg{err: err} })
+	return m.handOver(tea.ExecProcess(cmd, func(err error) tea.Msg { return kubeconfigEditedMsg{err: err} }))
 }
 
 func (m *Model) onKubeconfigEdited(msg kubeconfigEditedMsg) tea.Cmd {
@@ -445,7 +445,7 @@ func (t *contextsTab) askImportSSH(m *Model) tea.Cmd {
 		if err != nil {
 			return m.errStatus(err)
 		}
-		return tea.Exec(f, func(err error) tea.Msg { return remoteKubeconfigMsg{fetch: f, err: err} })
+		return m.handOver(tea.Exec(f, func(err error) tea.Msg { return remoteKubeconfigMsg{fetch: f, err: err} }))
 	})
 	return nil
 }
