@@ -39,8 +39,12 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   shown), then delete, restart, scale, cordon or uncordon them together. The
   confirmation lists them, and a tab shows how each one went.
 - **Files** (`F` on a pod, a workload or a persistent volume claim): browse the
-  files of a container, view them, download and upload files and directories,
-  create directories and delete. A claim is read through a running container
+  files of a container, view them, edit them (`e` in the built-in editor, `E`
+  in `$EDITOR`), download and upload files and directories, create
+  directories and delete. An edited file keeps its owner, mode, tabs and line
+  endings; the changes are shown before they are written, and a file changed
+  in the container meanwhile is not overwritten without asking (`:w!`). Text
+  files up to 1 MiB can be edited. A claim is read through a running container
   that mounts it, or through a helper pod (busybox) deleted when the tab is
   closed. It uses the tools of the image (`sh`, `find`, `stat`, `tar`), so a
   distroless container cannot be browsed.
@@ -334,7 +338,7 @@ Press `?` inside Periscope for the full list.
 | Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
 | Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `i` change image · `F` files · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
 | Marked rows | `space` mark · `ctrl+a` all · `ctrl+d` delete · `R` restart · `S` scale · `C`/`U` cordon/uncordon · `a` menu · `esc` unmark |
-| Files | `enter` open · `backspace` up · `d` download · `u` upload · `+` new directory · `ctrl+d` delete · `ctrl+y` copy the path · `r` refresh |
+| Files | `enter` open · `e` edit · `E` edit in `$EDITOR` · `backspace` up · `d` download · `u` upload · `+` new directory · `ctrl+d` delete · `ctrl+y` copy the path · `r` refresh |
 | Nodes | `C`/`U` cordon/uncordon · `D` drain · `s` root shell on the node · `T` top pods |
 | CronJobs, Secrets | cronjob: `t` run now · `S`/`U` suspend/resume · secret: `D` decoded data (`s` shows/hides the values) |
 | Kyverno | `K` on any object: its policy results · `F` on a policy: Audit ⇄ Enforce |

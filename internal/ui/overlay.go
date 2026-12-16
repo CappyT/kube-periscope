@@ -509,6 +509,7 @@ var helpText = [][2]string{
 	{"o O  click header", "sort column, reverse"},
 	{"", "Files"},
 	{"enter  backspace", "open the directory or file, go up"},
+	{"e E", "edit in the editor (:w writes the file), edit in $EDITOR"},
 	{"d u + ctrl+d", "download, upload, new directory, delete"},
 	{"", "Contexts (kubeconfig)"},
 	{"enter u s", "switch to it, make it current, default namespace"},
