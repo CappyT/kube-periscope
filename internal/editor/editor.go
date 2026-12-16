@@ -1,8 +1,9 @@
 // Package editor is a small modal text editor with vim keys: normal,
 // insert, visual (characters and lines), command line and search; counts,
 // operators with motions and text objects, registers, undo/redo, the dot
-// repeat and auto-indent. It knows nothing about YAML or Kubernetes: the
-// host renders it, completes and documents through the hooks it exposes.
+// repeat and auto-indent. With micro keys it has no modes instead (see
+// MicroKeys). It knows nothing about YAML or Kubernetes: the host renders
+// it, completes and documents through the hooks it exposes.
 package editor
 
 import (
@@ -65,6 +66,12 @@ type Editor struct {
 	ReadOnly bool
 	Height   int // rows on screen, for ctrl+d/u/f/b and H/M/L
 	Indent   int // spaces per indent level (default 2)
+
+	keymap    Keymap
+	anchor    Pos    // micro keys: where the selection starts
+	selecting bool   // micro keys: a selection from anchor to the cursor
+	typing    bool   // micro keys: the last key typed text, the next one joins its undo step
+	lastKey   string // micro keys: the previous key
 
 	top, left int
 
@@ -162,13 +169,27 @@ func (e *Editor) CompFrom() int      { return e.compFrom }
 // SetCursor moves the cursor (e.g. a mouse click).
 func (e *Editor) SetCursor(p Pos) {
 	e.cur = p
+	e.selecting, e.typing, e.lastKey = false, false, ""
 	e.clamp()
 	e.want = e.cur.Col
 }
 
-// Selection returns the visual selection (ordered) and whether it is
-// line-wise; ok is false outside visual modes.
+// Selection returns the visual selection (ordered, to included) and
+// whether it is line-wise; ok is false outside visual modes. With micro
+// keys it is the selection made with shift.
 func (e *Editor) Selection() (from, to Pos, lines, ok bool) {
+	if e.keymap == MicroKeys {
+		from, to, ok := e.selRange()
+		if !ok {
+			return Pos{}, Pos{}, false, false
+		}
+		if to.Col > 0 {
+			to.Col--
+		} else {
+			to = Pos{to.Row - 1, len(e.lines[to.Row-1])}
+		}
+		return from, to, false, true
+	}
 	if e.mode != Visual && e.mode != VisualLine {
 		return Pos{}, Pos{}, false, false
 	}
@@ -204,12 +225,17 @@ func (e *Editor) Scroll(h, w int) (top, left int) {
 // ScrollBy moves the view (mouse wheel) and drags the cursor along.
 func (e *Editor) ScrollBy(n int) {
 	e.top = max(min(e.top+n, len(e.lines)-1), 0)
+	row := e.cur.Row
 	if e.cur.Row < e.top {
 		e.cur.Row = e.top
 	}
 	if e.Height > 0 && e.cur.Row >= e.top+e.Height {
 		e.cur.Row = e.top + e.Height - 1
 	}
+	if e.cur.Row != row {
+		e.selecting = false // a micro selection must not change under the wheel
+	}
+	e.typing, e.lastKey = false, ""
 	e.clamp()
 }
 
@@ -224,7 +250,7 @@ func (e *Editor) indentUnit() int {
 
 func (e *Editor) lastCol(row int) int {
 	n := len(e.lines[row])
-	if e.mode == Insert {
+	if e.mode == Insert || e.keymap == MicroKeys {
 		return n
 	}
 	return max(n-1, 0)
@@ -328,11 +354,13 @@ func (e *Editor) Key(k string) Result {
 	before := e.version
 	beforePos := e.cur
 	var res Result
-	switch e.mode {
-	case Insert:
-		res = e.insertKey(k)
-	case Command, Search:
+	switch {
+	case e.mode == Command || e.mode == Search:
 		res = e.inputKey(k)
+	case e.keymap == MicroKeys:
+		res = e.microKey(k)
+	case e.mode == Insert:
+		res = e.insertKey(k)
 	default:
 		res = e.normalKey(k)
 	}
@@ -359,6 +387,10 @@ func (e *Editor) Paste(text string) {
 		return
 	}
 	e.pushUndo()
+	if e.keymap == MicroKeys {
+		e.typing, e.lastKey = false, "" // a paste breaks ctrl+q twice and ctrl+k in a row
+		e.deleteSelection()
+	}
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	e.insertRaw(text)
 	e.changed()
@@ -387,12 +419,12 @@ func (e *Editor) startChange(_ ...string) bool {
 func (e *Editor) inputKey(k string) Result {
 	switch k {
 	case "esc", "ctrl+c":
-		e.mode = Normal
+		e.mode = e.idle()
 		e.input = nil
 	case "enter":
 		in := string(e.input)
 		mode := e.mode
-		e.mode, e.input = Normal, nil
+		e.mode, e.input = e.idle(), nil
 		if mode == Search {
 			if in == "" {
 				in = e.lastSearch
@@ -404,7 +436,7 @@ func (e *Editor) inputKey(k string) Result {
 		return e.exCommand(strings.TrimSpace(in))
 	case "backspace", "ctrl+h":
 		if len(e.input) == 0 {
-			e.mode = Normal
+			e.mode = e.idle()
 		} else {
 			e.input = e.input[:len(e.input)-1]
 		}
@@ -434,7 +466,16 @@ func (e *Editor) exCommand(c string) Result {
 		e.cur.Col = firstNonBlank(e.lines[e.cur.Row])
 		return Result{}
 	}
-	if n, err := strconv.Atoi(c); err == nil {
+	num := c
+	if e.keymap == MicroKeys {
+		if c == "goto" {
+			return Result{} // ctrl+l, then enter without a line number
+		}
+		if rest, ok := strings.CutPrefix(c, "goto "); ok {
+			num = strings.TrimSpace(rest)
+		}
+	}
+	if n, err := strconv.Atoi(num); err == nil {
 		e.cur.Row = max(min(n-1, len(e.lines)-1), 0)
 		e.cur.Col = firstNonBlank(e.lines[e.cur.Row])
 		return Result{}
@@ -1362,23 +1403,28 @@ func (e *Editor) yankRange(from, to Pos, linewise, inclusive bool) {
 	if inclusive {
 		end.Col++
 	}
+	e.reg, e.regLines = e.slice(from, end), false
+	e.regGen++
+}
+
+// slice copies the text from from to to (excluded), one slice per line.
+func (e *Editor) slice(from, to Pos) [][]rune {
 	var lines [][]rune
-	for r := from.Row; r <= end.Row; r++ {
+	for r := from.Row; r <= to.Row; r++ {
 		l := e.lines[r]
 		a, b := 0, len(l)
 		if r == from.Row {
 			a = min(from.Col, len(l))
 		}
-		if r == end.Row {
-			b = min(end.Col, len(l))
+		if r == to.Row {
+			b = min(to.Col, len(l))
 		}
 		if a > b {
 			a = b
 		}
 		lines = append(lines, append([]rune(nil), l[a:b]...))
 	}
-	e.reg, e.regLines = lines, false
-	e.regGen++
+	return lines
 }
 
 func (e *Editor) deleteRange(from, to Pos, inclusive bool) {

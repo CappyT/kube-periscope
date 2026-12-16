@@ -62,6 +62,13 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   run; errors show below the text. Before applying, `:w` shows the diff
   between the live object and what the server would store (a server-side
   dry run) and asks; `:diff` only shows it, `:w!` applies at once.
+  With `editorKeys: micro` the editor has no modes and takes the keys of
+  [micro](https://micro-editor.github.io): typing inserts, shift with the
+  arrows selects, `ctrl+s` applies (with the same diff), `ctrl+q` closes,
+  `ctrl+c`/`ctrl+x`/`ctrl+v` copy, cut and paste through the system
+  clipboard, `ctrl+z`/`ctrl+y` undo and redo, `ctrl+f` finds, `ctrl+e`
+  runs a command (`check`, `diff`, `e!`...) and `f1` explains the field.
+  `:set keys=micro` (or `set keys=vim`) switches for the session.
   `E` still opens `$KUBE_EDITOR`/`$EDITOR`.
 - **Scale**, rollout **restart**, **delete**, **cordon/uncordon**, all
   behind a confirmation.
@@ -300,6 +307,7 @@ Press `?` inside Periscope for the full list.
 | Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
 | Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` show the diff and apply · `:w!` apply · `:diff` diff only · `:check` dry run · `"+y` yank to the clipboard · `:clip` copy the last yank · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
+| Editor with micro keys | `shift`+arrows select · `ctrl+a` select all · `ctrl+s` show the diff and apply · `ctrl+q` close (twice: discard) · `ctrl+c`/`ctrl+x`/`ctrl+v` copy, cut, paste (the line without a selection) · `ctrl+z`/`ctrl+y` undo, redo · `ctrl+k` cut the line · `ctrl+d` duplicate · `alt+↑↓` move the lines · `ctrl+←→` words · `ctrl+f` find · `ctrl+n`/`ctrl+p` next/previous match · `ctrl+e` command (`check`, `diff`, `w!`, `e!`, `edit`) · `ctrl+l` go to line · `f1` explain · `ctrl+space` complete · `ctrl+g` then a Periscope key |
 | Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · `ctrl+y` copy (the matching lines while searching) |
 | Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
 | Related objects | `enter` open · `r` the relations of the selected object · `a` actions · `R` reload |
@@ -332,6 +340,7 @@ debugImage: nicolaka/netshoot   # ephemeral debug containers (default busybox:1.
 nodeShellImage: busybox:1.37    # node shells (needs nsenter)
 nodeShellNamespace: default     # where node shell pods are started
 confirmApply: true              # :w shows the diff and asks before applying
+editorKeys: micro               # vim (default) or micro: an editor without modes
 ```
 
 Global commands: `quit`, `help`, `focus`, `toggle-sidebar`, `prev-tab`,

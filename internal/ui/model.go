@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dedo1911/kube-periscope/internal/editor"
 	"github.com/dedo1911/kube-periscope/internal/kube"
 	"github.com/dedo1911/kube-periscope/internal/metrics"
 )
@@ -110,6 +111,7 @@ type Model struct {
 	showSidebar bool
 	prefix      bool
 	overlay     overlay
+	editorKeys  editor.Keymap // keys of the editor tabs opened next
 
 	status    string
 	statusErr bool
@@ -147,6 +149,7 @@ func New(opts Options) *Model {
 		m.cfg = &Config{}
 	}
 	m.keys = newKeymap(m.cfg)
+	m.editorKeys, _ = editor.ParseKeymap(m.cfg.EditorKeys)
 	applyTheme(m.cfg.theme())
 	m.state = loadState(opts.StatePath)
 	if m.opts.Context == "" && m.state.Context != "" {

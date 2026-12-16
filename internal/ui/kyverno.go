@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/dedo1911/kube-periscope/internal/editor"
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
 
@@ -443,7 +442,7 @@ func (m *Model) openCreate(r kube.Resource, ns, text string) tea.Cmd {
 	if m.client == nil {
 		return nil
 	}
-	t := &editTab{tabID: m.newID(), res: r, ns: ns, create: true, ed: editor.New("")}
+	t := &editTab{tabID: m.newID(), res: r, ns: ns, create: true, ed: m.newEditor()}
 	t.ed.Reset(text)
 	t.original = t.ed.Text()
 	m.addTab(t)

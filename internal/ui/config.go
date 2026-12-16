@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"sigs.k8s.io/yaml"
 
+	"github.com/dedo1911/kube-periscope/internal/editor"
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
 
@@ -28,6 +29,7 @@ import (
 //	nodeShellImage: busybox:1.37
 //	nodeShellNamespace: default
 //	confirmApply: true     # :w in the editor shows the diff and asks first
+//	editorKeys: micro      # vim (default) or micro: modeless keys, ctrl+s saves
 type Config struct {
 	Theme              ThemeConfig       `json:"theme,omitempty"`
 	Keys               map[string]string `json:"keys,omitempty"`
@@ -35,6 +37,7 @@ type Config struct {
 	NodeShellImage     string            `json:"nodeShellImage,omitempty"`
 	NodeShellNamespace string            `json:"nodeShellNamespace,omitempty"`
 	ConfirmApply       *bool             `json:"confirmApply,omitempty"`
+	EditorKeys         string            `json:"editorKeys,omitempty"`
 }
 
 // ThemeConfig picks a built-in theme and overrides some of its colors.
@@ -105,6 +108,9 @@ func (c *Config) validate() error {
 		if _, ok := Themes[c.Theme.Name]; !ok {
 			return fmt.Errorf("unknown theme %q (themes: %s)", c.Theme.Name, strings.Join(themeNames(), ", "))
 		}
+	}
+	if _, ok := editor.ParseKeymap(c.EditorKeys); !ok {
+		return fmt.Errorf("editorKeys: %q is neither vim nor micro", c.EditorKeys)
 	}
 	var unknown []string
 	for k := range c.Keys {

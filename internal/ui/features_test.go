@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/dedo1911/kube-periscope/internal/editor"
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
 
@@ -68,6 +69,7 @@ keys:
   quit: ctrl+q
 debugImage: nicolaka/netshoot
 confirmApply: false
+editorKeys: micro
 `), 0o600)
 	cfg, err := LoadConfig(path)
 	if err != nil {
@@ -80,6 +82,9 @@ confirmApply: false
 	}
 	if m.cfg.debugImage() != "nicolaka/netshoot" || m.cfg.confirmApply() || m.cfg.nodeShellNamespace() != "default" {
 		t.Errorf("config = %+v", m.cfg)
+	}
+	if k := m.newEditor().Keymap(); k != editor.MicroKeys {
+		t.Errorf("editor keys = %v, want micro", k)
 	}
 	keys := actionKeys(m, podsRes)
 	if keys["L"] != "logs" || keys["l"] != "" {
@@ -96,7 +101,7 @@ confirmApply: false
 	}
 
 	// errors: unknown theme, unknown command, unknown field
-	for _, bad := range []string{"theme: {name: neon}", "keys: {frobnicate: x}", "colour: red"} {
+	for _, bad := range []string{"theme: {name: neon}", "keys: {frobnicate: x}", "colour: red", "editorKeys: emacs"} {
 		os.WriteFile(path, []byte(bad), 0o600)
 		if _, err := LoadConfig(path); err == nil {
 			t.Errorf("config %q accepted", bad)
