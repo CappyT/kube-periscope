@@ -514,11 +514,14 @@ func (m *Model) askClaimPod(ns, claim, node string) tea.Cmd {
 				defer cancel()
 				_ = c.DeletePodNow(ctx, ns, pod)
 			}
+			release := trackStarting(cleanup)
 			if err := c.WaitContainerRunning(ctx, ns, pod, "files", 2*time.Minute); err != nil {
+				release()
 				cleanups.Go(cleanup)
 				return statusMsg{"files: " + err.Error(), true}
 			}
 			return cmdMsg{fn: func(m *Model) tea.Cmd {
+				release()
 				if m.client != c {
 					cleanups.Go(cleanup)
 					return nil

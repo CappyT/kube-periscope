@@ -17,8 +17,41 @@ import (
 // pods), so that quitting waits for it.
 var cleanups sync.WaitGroup
 
-// WaitCleanups waits (at most d) for the cleanups of closed tabs.
+// starting holds the deletes of helper pods that no tab owns yet, for
+// WaitCleanups: quitting while such a pod starts must not leave it running.
+var starting struct {
+	sync.Mutex
+	next int
+	del  map[int]func()
+}
+
+// trackStarting holds the delete of a starting helper pod until release is
+// called, when a tab owns the pod or it was deleted.
+func trackStarting(del func()) (release func()) {
+	starting.Lock()
+	defer starting.Unlock()
+	if starting.del == nil {
+		starting.del = map[int]func(){}
+	}
+	id := starting.next
+	starting.next++
+	starting.del[id] = del
+	return func() {
+		starting.Lock()
+		delete(starting.del, id)
+		starting.Unlock()
+	}
+}
+
+// WaitCleanups deletes the helper pods still starting, and waits (at most d)
+// for the cleanups of closed tabs.
 func WaitCleanups(d time.Duration) {
+	starting.Lock()
+	for id, del := range starting.del {
+		cleanups.Go(del)
+		delete(starting.del, id)
+	}
+	starting.Unlock()
 	done := make(chan struct{})
 	go func() {
 		cleanups.Wait()
