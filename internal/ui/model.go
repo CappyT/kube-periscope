@@ -206,7 +206,17 @@ func (m *Model) connectCmd(context string) tea.Cmd {
 		_, name, _ = m.kc.Contexts()
 	}
 	login := &kube.ExecLogin{Context: name, Exec: ec}
-	return tea.Exec(login, func(err error) tea.Msg { return authDoneMsg{context, err} })
+	return m.handOver(tea.Exec(login, func(err error) tea.Msg { return authDoneMsg{context, err} }))
+}
+
+// handOver runs cmd, a tea.Exec or tea.ExecProcess that gives the terminal
+// to another program, and turns the mouse back on when it returns: Bubble
+// Tea turns the mouse off for the other program and does not restore it.
+func (m *Model) handOver(cmd tea.Cmd) tea.Cmd {
+	if !m.opts.Mouse {
+		return cmd
+	}
+	return tea.Sequence(cmd, tea.EnableMouseCellMotion)
 }
 
 func (m *Model) dialCmd(context string) tea.Cmd {

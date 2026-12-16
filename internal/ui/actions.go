@@ -509,9 +509,9 @@ func (m *Model) startEditor(r kube.Resource, ns, name, content, original, errTex
 	argv := append(editorCommand(), f.Name())
 	cmd := exec.Command(argv[0], argv[1:]...)
 	path := f.Name()
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+	return m.handOver(tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return editDoneMsg{res: r, ns: ns, name: name, path: path, original: original, err: err}
-	})
+	}))
 }
 
 // stripComments removes the leading comment block added by startEditor.
