@@ -69,6 +69,7 @@ type termTab struct {
 	ns, pod   string
 	container string
 	label     string // tab title
+	box       string // panel title, instead of Shell · pod · container
 	onClose   func() // run (in the background) when the tab closes
 	sess      *term.Session
 	sizes     *kube.SizeQueue
@@ -123,7 +124,10 @@ func (t *termTab) id() int { return t.tabID }
 func (t *termTab) title() string { return t.label }
 
 func (t *termTab) boxTitle(m *Model) string {
-	s := "Shell · " + t.pod + " · " + t.container
+	s := t.box
+	if s == "" {
+		s = "Shell · " + t.pod + " · " + t.container
+	}
 	if title := t.sess.Title(); title != "" {
 		s += " · " + title
 	}

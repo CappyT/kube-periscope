@@ -497,6 +497,7 @@ var helpText = [][2]string{
 	{"S R ctrl+d", "scale, restart, delete"},
 	{"h i", "rollout history (compare, undo), change an image"},
 	{"F", "files: of a pod, a workload, or a persistent volume claim"},
+	{"Q", "database client: psql, mysql, redis-cli, mongosh… of a pod, workload or database"},
 	{"space  ctrl+a  esc", "mark rows, mark all, unmark: delete, restart, scale… them all"},
 	{"v r", "events of the object, related objects (owners, pods, config…)"},
 	{"ctrl+y", "copy the name (in views: the text, or the lines matching /)"},
