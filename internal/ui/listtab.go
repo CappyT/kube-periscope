@@ -717,8 +717,7 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 			if focused {
 				st = styleSelFocus
 			}
-			// The state colors are not readable on the selection's.
-			squares = squares.Background(theme.Bar)
+			squares = st
 		}
 		// The squares have their own colors, which would end the row's:
 		// the text before and after them is styled separately.
