@@ -10,9 +10,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
 │/ filter                 │╭─ Pods · default · 3 ─────────────────────────────────────────╮
 │─────────────────────────││ / filter   wide   actions ▾   ● live                         │
 │▾ Cluster                ││ NAME              READY  STATUS            RESTARTS  AGE  CPU  │
-│  Nodes                  ││ api-7d9f8-x2k4p   1/1    Running           0         3d   12m  │
-│  Namespaces             ││ worker-0          0/1    CrashLoopBackOff  12        5h   1m   │
-│  Events                 ││ web-5c8b7-qq81z   1/1    Running           0         2m   3m   │
+│  Nodes                  ││ api-7d9f8-x2k4p   ■ ■    Running           0         3d   12m  │
+│  Namespaces             ││ worker-0          ■      CrashLoopBackOff  12        5h   1m   │
+│  Events                 ││ web-5c8b7-qq81z   ■      Running           0         2m   3m   │
 │▾ Workloads              ││                                                              │
 │  Pods                   ││                                                              │
 │  Deployments            ││                                                              │
@@ -30,7 +30,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
 - **Live lists** of any resource, built-in or custom: the same columns as
   `kubectl get` (server-side tables, so CRDs show their own printer columns),
   updated through watches. Sort by any column, filter, wide mode, rows colored
-  by status, CPU and memory from metrics-server for pods and nodes.
+  by status, CPU and memory from metrics-server for pods and nodes. In the
+  pod list READY is a square per container: green running, red failed, gray
+  terminated, yellow starting or not ready.
 - **Custom resources**: every CRD is discovered and listed under its API
   group; `ctrl+r` picks up CRDs installed while Periscope is running.
 - **Describe** (kubectl's own describers) and **YAML** views, with search,

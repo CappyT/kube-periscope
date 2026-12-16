@@ -76,7 +76,7 @@ func TestParseTable(t *testing.T) {
 	{"name":"Restarts","type":"integer"},{"name":"IP","type":"string","priority":1}],
 	"rows":[{"cells":["web-1","1/1",3,"10.0.0.1"],"object":{"kind":"PartialObjectMetadata",
 	"metadata":{"name":"web-1","namespace":"default","uid":"u1","creationTimestamp":"2026-01-02T03:04:05Z","labels":{"app":"web"}}}}]}`)
-	tb, err := parseTable(raw)
+	tb, err := parseTable(raw, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestParseTable(t *testing.T) {
 	if r.Key() != "default/web-1" || r.Cells[2] != "3" || r.Labels["app"] != "web" || r.Created.Year() != 2026 {
 		t.Fatalf("unexpected row: %+v", r)
 	}
-	if _, err := parseTable([]byte(`{"kind":"PodList"}`)); err == nil {
+	if _, err := parseTable([]byte(`{"kind":"PodList"}`), false); err == nil {
 		t.Fatal("expected an error for a non-table response")
 	}
 }

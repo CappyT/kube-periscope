@@ -19,6 +19,55 @@ type column struct {
 	name    string
 	cell    func(r kube.Row) string
 	sortKey func(r kube.Row) float64 // numeric sort, nil: natural string sort
+	// containers, if it returns any, are drawn as squares in place of the
+	// cell, which is still what sorting and filtering use.
+	containers func(r kube.Row) []kube.ContainerState
+}
+
+// width is the natural width of the column's value for r.
+func (c column) width(r kube.Row) int {
+	if c.containers != nil {
+		if cs := c.containers(r); len(cs) > 0 {
+			return 2*len(cs) - 1
+		}
+	}
+	return ansi.StringWidth(c.cell(r))
+}
+
+// containerSquares draws one square per container, colored by state and
+// separated by spaces, in w cells. base is the style of the row.
+func containerSquares(cs []kube.ContainerState, w int, base lipgloss.Style) string {
+	more := 2*len(cs)-1 > w
+	if more {
+		cs = cs[:max((w-1)/2, 0)] // room for "…"
+	}
+	var b strings.Builder
+	n := 0
+	for i, c := range cs {
+		col := colWarn
+		switch c {
+		case kube.ContainerRunning:
+			col = colOK
+		case kube.ContainerFailed:
+			col = colErr
+		case kube.ContainerTerminated:
+			col = colDim
+		}
+		b.WriteString(base.Foreground(col).Render("■"))
+		n++
+		if more || i < len(cs)-1 {
+			b.WriteString(base.Render(" "))
+			n++
+		}
+	}
+	if more {
+		b.WriteString(base.Render("…"))
+		n++
+	}
+	if n < w {
+		b.WriteString(base.Render(strings.Repeat(" ", w-n)))
+	}
+	return b.String()
 }
 
 // listTab is a live list of one resource, as in Lens's resource views.
@@ -166,6 +215,9 @@ func (l *listTab) buildColumns() {
 			}
 			return ""
 		}}
+		if c.Name == "Ready" && l.res.Is("", "pods") {
+			col.containers = func(r kube.Row) []kube.ContainerState { return r.Containers }
+		}
 		if durationColumn(c.Name) && c.Name != "Age" {
 			col.sortKey = func(r kube.Row) float64 {
 				if i < len(r.Cells) {
@@ -582,7 +634,7 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 	for _, ri := range l.rows {
 		r := l.table.Rows[ri]
 		for i, c := range l.cols {
-			widths[i] = max(widths[i], ansi.StringWidth(c.cell(r)))
+			widths[i] = max(widths[i], c.width(r))
 		}
 	}
 	for i := range widths {
@@ -603,7 +655,7 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 		}
 		natural := ansi.StringWidth(l.cols[n-1].name) + 2
 		for _, ri := range l.rows {
-			natural = max(natural, ansi.StringWidth(l.cols[n-1].cell(l.table.Rows[ri])))
+			natural = max(natural, l.cols[n-1].width(l.table.Rows[ri]))
 		}
 		widths[n-1] = max(min(natural, w-used), min(widths[n-1], natural))
 	}
@@ -658,22 +710,42 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 	}
 	for i := l.offset; i < len(l.rows) && i < l.offset+listH; i++ {
 		r := l.table.Rows[l.rows[i]]
-		var rb strings.Builder
-		rb.WriteString(" ")
-		for ci, c := range l.cols {
-			rb.WriteString(fit(c.cell(r), widths[ci]) + "  ")
-		}
-		line := cut(rb.String())
+		st, styled := l.rowStyle(r)
+		squares := lipgloss.NewStyle()
 		if i == l.cursor {
-			st := styleSelected
+			st, styled = styleSelected, true
 			if focused {
 				st = styleSelFocus
 			}
-			line = st.Render(line)
-		} else if st, ok := l.rowStyle(r); ok {
-			line = st.Render(line)
+			// The state colors are not readable on the selection's.
+			squares = squares.Background(theme.Bar)
 		}
-		out = append(out, line)
+		// The squares have their own colors, which would end the row's:
+		// the text before and after them is styled separately.
+		var rb, text strings.Builder
+		flush := func() {
+			if styled {
+				rb.WriteString(st.Render(text.String()))
+			} else {
+				rb.WriteString(text.String())
+			}
+			text.Reset()
+		}
+		text.WriteString(" ")
+		for ci, c := range l.cols {
+			if c.containers != nil {
+				if cs := c.containers(r); len(cs) > 0 {
+					flush()
+					rb.WriteString(containerSquares(cs, widths[ci], squares))
+					text.WriteString("  ")
+					continue
+				}
+			}
+			text.WriteString(fit(c.cell(r), widths[ci]) + "  ")
+		}
+		text.WriteString(strings.Repeat(" ", max(w+l.xoff-x, 0))) // to the edge
+		flush()
+		out = append(out, cut(rb.String()))
 	}
 	return out
 }

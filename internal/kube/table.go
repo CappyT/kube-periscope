@@ -25,6 +25,8 @@ type Row struct {
 	Created   time.Time
 	Labels    map[string]string
 	Cells     []string
+
+	Containers []ContainerState // of a pod, nil for other resources
 }
 
 // Key identifies the row's object: "namespace/name" or "name".
@@ -67,10 +69,16 @@ func (c *Client) ListTable(ctx context.Context, r Resource, ns string) (*Table, 
 
 // ListTableSelected is ListTable limited by a field selector ("" = all).
 func (c *Client) ListTableSelected(ctx context.Context, r Resource, ns, fieldSelector string) (*Table, error) {
+	// The state of each container is only in the whole object.
+	pods := r.Is("", "pods")
+	include := "Metadata"
+	if pods {
+		include = "Object"
+	}
 	req := c.Core.CoreV1().RESTClient().Get().
 		AbsPath(apiPath(r, ns)).
 		SetHeader("Accept", tableAccept).
-		Param("includeObject", "Metadata")
+		Param("includeObject", include)
 	if fieldSelector != "" {
 		req = req.Param("fieldSelector", fieldSelector)
 	}
@@ -78,10 +86,11 @@ func (c *Client) ListTableSelected(ctx context.Context, r Resource, ns, fieldSel
 	if err != nil {
 		return nil, err
 	}
-	return parseTable(raw)
+	return parseTable(raw, pods)
 }
 
-func parseTable(raw []byte) (*Table, error) {
+// parseTable decodes a Table; pods tells that its rows embed whole pods.
+func parseTable(raw []byte, pods bool) (*Table, error) {
 	var mt metav1.Table
 	if err := json.Unmarshal(raw, &mt); err != nil {
 		return nil, err
@@ -105,6 +114,9 @@ func parseTable(raw []byte) (*Table, error) {
 				row.UID = string(pm.UID)
 				row.Created = pm.CreationTimestamp.Time
 				row.Labels = pm.Labels
+			}
+			if pods {
+				row.Containers = podContainerStates(r.Object.Raw)
 			}
 		}
 		if row.Name == "" && len(row.Cells) > 0 {
