@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/aymanbagabas/go-osc52/v2"
 	tea "github.com/charmbracelet/bubbletea"
@@ -70,6 +72,43 @@ func copyToClipboard(s string) (string, error) {
 		return "", err
 	}
 	return "terminal (OSC 52)", nil
+}
+
+// clipboardReaders are tried, in order, to read the system clipboard when
+// Periscope runs on the user's own machine.
+var clipboardReaders = func() [][]string {
+	if runtime.GOOS == "darwin" {
+		return [][]string{{"pbpaste"}}
+	}
+	var tools [][]string
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		tools = append(tools, []string{"wl-paste", "--no-newline", "--type", "text"})
+	}
+	if os.Getenv("DISPLAY") != "" {
+		tools = append(tools, []string{"xclip", "-selection", "clipboard", "-o"}, []string{"xsel", "--clipboard", "--output"})
+	}
+	return tools
+}
+
+// readClipboard returns the text on the system clipboard. Over SSH, and
+// where no tool reads it, the terminal's own paste still works.
+var readClipboard = func() (string, error) {
+	if overSSH() {
+		return "", errors.New("the clipboard cannot be read over SSH")
+	}
+	for _, argv := range clipboardReaders() {
+		if _, err := exec.LookPath(argv[0]); err != nil {
+			continue
+		}
+		// the key waits for it: a clipboard owner that does not answer must not hang the UI
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
+		cancel()
+		if err == nil {
+			return strings.ReplaceAll(string(out), "\r\n", "\n"), nil
+		}
+	}
+	return "", errors.New("no tool reads the clipboard")
 }
 
 // copyText copies s (ANSI styles removed) and reports it in the status bar.

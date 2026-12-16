@@ -124,6 +124,13 @@ func (t *editTab) modified() bool {
 
 // ---- opening ----------------------------------------------------------------
 
+// newEditor makes an empty editor with the configured keys.
+func (m *Model) newEditor() *editor.Editor {
+	ed := editor.New("")
+	ed.SetKeymap(m.editorKeys)
+	return ed
+}
+
 // openEditor opens an object in the editor: editable, or read-only (the
 // YAML view). An existing tab for it is reused.
 func (m *Model) openEditor(r kube.Resource, row kube.Row, editable bool) tea.Cmd {
@@ -143,7 +150,7 @@ func (m *Model) openEditor(r kube.Resource, row kube.Row, editable bool) tea.Cmd
 			return nil
 		}
 	}
-	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, name: row.Name, ed: editor.New(""), loading: true}
+	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, name: row.Name, ed: m.newEditor(), loading: true}
 	t.ed.ReadOnly = !editable
 	m.addTab(t)
 	return tea.Batch(t.load(m), t.loadSchema(m))
@@ -157,7 +164,7 @@ func (m *Model) newResource(r kube.Resource) tea.Cmd {
 	if !r.Can("create") {
 		return m.setStatus(r.Display()+" cannot be created", true)
 	}
-	t := &editTab{tabID: m.newID(), res: r, ns: m.ns, create: true, ed: editor.New("")}
+	t := &editTab{tabID: m.newID(), res: r, ns: m.ns, create: true, ed: m.newEditor()}
 	if t.ns == "" && r.Namespaced {
 		t.ns = m.kc.DefaultNamespace(m.client.Context)
 		if t.ns == "" {
@@ -184,7 +191,7 @@ func (m *Model) duplicate(r kube.Resource, row kube.Row) tea.Cmd {
 	if m.client == nil {
 		return nil
 	}
-	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, create: true, ed: editor.New(""), loading: true}
+	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, create: true, ed: m.newEditor(), loading: true}
 	m.addTab(t)
 	c, id := m.client, t.tabID
 	return tea.Batch(func() tea.Msg {
@@ -277,31 +284,33 @@ func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return false, nil
 	}
+	micro := t.ed.Keymap() == editor.MicroKeys
 	switch {
 	case ks == PrefixKey:
 		m.prefix = true
 		return true, nil
-	case ks == "ctrl+left" || ks == "ctrl+right" || k.Alt && k.Type == tea.KeyRunes:
-		return false, nil
+	case (ks == "ctrl+left" || ks == "ctrl+right") && !micro || k.Alt && k.Type == tea.KeyRunes:
+		return false, nil // micro keys move by words with ctrl+left and ctrl+right
 	}
 	if t.loading {
 		return true, nil
 	}
 	if t.doc != nil {
-		switch ks {
-		case "esc", "q", "K":
+		vim := !micro // with micro keys, letters and ctrl keys are not for the panel
+		switch {
+		case ks == "esc" || ks == "f1" || vim && (ks == "q" || ks == "K"):
 			t.doc = nil
 			return true, nil
-		case "j", "down":
+		case ks == "down" || vim && ks == "j":
 			t.docOff++
 			return true, nil
-		case "k", "up":
+		case ks == "up" || vim && ks == "k":
 			t.docOff = max(t.docOff-1, 0)
 			return true, nil
-		case "ctrl+d", "pgdown":
+		case ks == "pgdown" || vim && ks == "ctrl+d":
 			t.docOff += 10
 			return true, nil
-		case "ctrl+u", "pgup":
+		case ks == "pgup" || vim && ks == "ctrl+u":
 			t.docOff = max(t.docOff-10, 0)
 			return true, nil
 		}
@@ -311,7 +320,14 @@ func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		t.ed.Paste(string(k.Runes))
 		return true, nil
 	}
-	if ks == "ctrl+@" || ks == "ctrl+ " || ks == "ctrl+space" || (ks == "ctrl+n" || ks == "ctrl+p") && len(t.ed.Items) == 0 && t.ed.Mode() == editor.Insert {
+	if micro && ks == "ctrl+v" && t.ed.Mode() == editor.Insert {
+		// the system clipboard; without a way to read it, the editor's own
+		if s, err := readClipboard(); err == nil && s != "" {
+			t.ed.Paste(s)
+			return true, nil
+		}
+	}
+	if ks == "ctrl+@" || ks == "ctrl+ " || ks == "ctrl+space" || !micro && (ks == "ctrl+n" || ks == "ctrl+p") && len(t.ed.Items) == 0 && t.ed.Mode() == editor.Insert {
 		if t.ed.Mode() == editor.Insert {
 			t.complete(m, true)
 			return true, nil
@@ -324,7 +340,12 @@ func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		cmd = t.exCommand(m, res.Command)
 	}
 	if res.Clipboard != "" {
-		cmd = tea.Batch(cmd, m.copyText(res.Clipboard, ""))
+		if micro && strings.TrimSpace(res.Clipboard) == "" {
+			// blank lines too: ctrl+v reads them back from the system clipboard
+			_, _ = copyToClipboard(res.Clipboard)
+		} else {
+			cmd = tea.Batch(cmd, m.copyText(res.Clipboard, ""))
+		}
 	}
 	if res.Doc {
 		t.showDoc()
@@ -362,6 +383,9 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 	case "q", "quit", "close":
 		if t.modified() {
 			t.ed.Message = "E37: No write since last change (add ! to override)"
+			if t.ed.Keymap() == editor.MicroKeys {
+				t.ed.Message = "unsaved changes: ctrl+s applies them, ctrl+q again discards them"
+			}
 			return nil
 		}
 		return t.closeSelf(m)
@@ -382,6 +406,9 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 		}
 		t.ed.ReadOnly = false
 		t.ed.Message = "editing: :w applies, :q! discards"
+		if t.ed.Keymap() == editor.MicroKeys {
+			t.ed.Message = "editing: ctrl+s applies, ctrl+q twice discards"
+		}
 		return nil
 	case "check", "validate", "dry", "dryrun":
 		return t.save(m, true, false)
@@ -402,6 +429,18 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 	case "set":
 		if arg == "ro" || arg == "readonly" {
 			t.ed.ReadOnly = true
+			return nil
+		}
+		if v, ok := strings.CutPrefix(arg, "keys="); ok {
+			km, ok := editor.ParseKeymap(v)
+			if !ok {
+				t.ed.Message = "keys: vim or micro"
+				return nil
+			}
+			// this tab and the editors opened next, until Periscope quits
+			m.editorKeys = km
+			t.ed.SetKeymap(km)
+			t.ed.Message = km.String() + " keys"
 			return nil
 		}
 	}
@@ -427,6 +466,9 @@ func (t *editTab) save(m *Model, dryRun, quit bool) tea.Cmd {
 	}
 	if t.ed.ReadOnly && !dryRun {
 		t.ed.Message = "view only: run :edit to edit"
+		if t.ed.Keymap() == editor.MicroKeys {
+			t.ed.Message = "view only: ctrl+e then edit makes it editable"
+		}
 		return nil
 	}
 	if m.client.ReadOnly && !dryRun {
@@ -533,7 +575,11 @@ func (m *Model) onEditSaved(msg editSavedMsg) tea.Cmd {
 			t.diag = lines
 		}
 		if strings.Contains(msg.err.Error(), "has been modified") {
-			t.diag = append(t.diag, "The object changed on the server: :e! reloads it (your changes are lost; u undoes the reload).")
+			reload := "The object changed on the server: :e! reloads it (your changes are lost; u undoes the reload)."
+			if t.ed.Keymap() == editor.MicroKeys {
+				reload = "The object changed on the server: ctrl+e then e! reloads it (your changes are lost; ctrl+z undoes the reload)."
+			}
+			t.diag = append(t.diag, reload)
 		}
 		t.ed.Message = "failed: see the errors below"
 		if line := yamlErrorLine(msg.err.Error()); line > 0 {
@@ -655,7 +701,7 @@ func (t *editTab) fieldInfo() string {
 
 // complete fills the completion popup for the cursor position.
 func (t *editTab) complete(m *Model, manual bool) {
-	if t.schema == nil || t.ed.Mode() != editor.Insert {
+	if t.schema == nil || t.ed.Mode() != editor.Insert || t.ed.ReadOnly {
 		return
 	}
 	lines := t.ed.Lines()
@@ -1034,22 +1080,32 @@ func (t *editTab) popup(maxW int) []string {
 
 func (t *editTab) statusLine(m *Model, w int) string {
 	ed := t.ed
+	micro := ed.Keymap() == editor.MicroKeys
 	switch ed.Mode() {
 	case editor.Command:
+		if micro {
+			return fit("> "+ed.Input()+"█", w)
+		}
 		return fit(":"+ed.Input()+"█", w)
 	case editor.Search:
 		p := "/"
-		if ed.SearchBack() {
+		switch {
+		case micro:
+			p = "find: "
+		case ed.SearchBack():
 			p = "?"
 		}
 		return fit(p+ed.Input()+"█", w)
 	}
 	mode := ed.Mode().String()
-	if ed.ReadOnly && ed.Mode() == editor.Normal {
+	if micro {
+		mode = "EDIT"
+	}
+	if ed.ReadOnly && (ed.Mode() == editor.Normal || micro) {
 		mode = "VIEW"
 	}
 	badge := styleMode.Render(mode)
-	if ed.Mode() == editor.Insert {
+	if ed.Mode() == editor.Insert && !ed.ReadOnly {
 		badge = stylePref.Render(mode)
 	}
 	mid := ""
@@ -1101,7 +1157,13 @@ func (t *editTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 
 func (t *editTab) hints(m *Model) []string {
 	h := []string{keyHint(":w", "save"), keyHint(":q", "close"), keyHint("K", "explain"), keyHint("ctrl+space", "complete"), keyHint(":check", "validate")}
-	if t.ed != nil && t.ed.ReadOnly {
+	micro := t.ed != nil && t.ed.Keymap() == editor.MicroKeys
+	switch {
+	case micro && t.ed.ReadOnly:
+		h = []string{keyHint("ctrl+e edit", "edit"), keyHint("f1", "explain"), keyHint("ctrl+f", "find"), keyHint("ctrl+q", "close")}
+	case micro:
+		h = []string{keyHint("ctrl+s", "save"), keyHint("ctrl+q", "close"), keyHint("f1", "explain"), keyHint("ctrl+space", "complete"), keyHint("ctrl+e check", "validate")}
+	case t.ed != nil && t.ed.ReadOnly:
 		h = []string{keyHint(":edit", "edit"), keyHint("K", "explain"), keyHint("/", "search"), keyHint(":q", "close")}
 	}
 	return append(h, keyHint(PrefixKey, "Periscope keys"))
