@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/url"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/client-go/tools/clientcmd"
@@ -71,9 +73,9 @@ type RemoteFetch struct {
 	Path   string // "" tries remotePaths
 	Result *RemoteKubeconfig
 
-	stdin          io.Reader
-	stdout, stderr io.Writer
-	probe          serverProbe
+	stdin  io.Reader
+	stdout io.Writer // the terminal, also for what ssh says on stderr
+	probe  serverProbe
 }
 
 // NewRemoteFetch parses "[user@]host[:path]".
@@ -98,14 +100,11 @@ func (c *RemoteFetch) Where() string {
 // SetStdin, SetStdout, SetStderr and Run implement tea.ExecCommand.
 func (c *RemoteFetch) SetStdin(r io.Reader)  { c.stdin = r }
 func (c *RemoteFetch) SetStdout(w io.Writer) { c.stdout = w }
-func (c *RemoteFetch) SetStderr(w io.Writer) { c.stderr = w }
+func (c *RemoteFetch) SetStderr(io.Writer)   {} // os.Stderr is discarded while the TUI runs
 
 func (c *RemoteFetch) Run() error {
 	if c.stdout == nil {
 		c.stdout = io.Discard
-	}
-	if c.stderr == nil {
-		c.stderr = io.Discard
 	}
 	c.say("$ ssh %s  # reading %s", c.Target, c.what())
 	res, err := c.fetch()
@@ -193,12 +192,17 @@ func (c *RemoteFetch) ssh(bin string, tty bool, script string) (out []byte, errT
 		args = append(args, "-T")
 	}
 	cmd := exec.Command(bin, append(args, "--", c.Target, "sh -c "+shellQuote(script))...)
+	shown := &lockedWriter{w: c.stdout} // ssh's stdout and stderr are copied at the same time
 	var stderr bytes.Buffer
-	cmd.Stderr = io.MultiWriter(c.stderr, &stderr)
+	cmd.Stderr = io.MultiWriter(shown, &stderr) // banners, "try again", host key warnings
 	capture := &untilMarker{}
 	if tty {
 		cmd.Stdin = c.stdin
-		capture.w = c.stdout
+		capture.w = shown
+	} else if runtime.GOOS == "windows" {
+		// There ssh may ask for a password only when its stdin is the
+		// console; elsewhere it opens /dev/tty by itself.
+		cmd.Stdin = c.stdin
 	}
 	cmd.Stdout = capture
 	err = cmd.Run()
@@ -294,6 +298,17 @@ exit ` + fmt.Sprint(remoteNotFound) + `
 // remoteSudoScript reads the file as root: one sudo, so one password.
 func remoteSudoScript(paths []string) string {
 	return `exec sudo env KSCOPE_HOME="$HOME" sh -c ` + shellQuote(remoteRead(paths)+"exit "+fmt.Sprint(remoteNotFound)+"\n")
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // untilMarker keeps everything written to it, and shows what comes before

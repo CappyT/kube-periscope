@@ -185,8 +185,8 @@ func (k *Kubeconfig) BastionConnect(context string) (*InteractiveCmd, error) {
 
 // SetStdin, SetStdout, SetStderr and Run implement tea.ExecCommand.
 func (c *InteractiveCmd) SetStdin(r io.Reader)  { c.cmd.Stdin = r }
-func (c *InteractiveCmd) SetStdout(w io.Writer) { c.cmd.Stdout = w }
-func (c *InteractiveCmd) SetStderr(w io.Writer) { c.cmd.Stderr = w }
+func (c *InteractiveCmd) SetStdout(w io.Writer) { c.cmd.Stdout, c.cmd.Stderr = w, w } // messages go to the terminal
+func (c *InteractiveCmd) SetStderr(io.Writer)   {}                                    // os.Stderr is discarded while the TUI runs
 func (c *InteractiveCmd) Run() error {
 	fmt.Fprintf(c.cmd.Stdout, "\r\n$ kubectl bastion %s\r\n", strings.Join(c.cmd.Args[1:], " "))
 	err := c.cmd.Run()

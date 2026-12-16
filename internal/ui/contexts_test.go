@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"k8s.io/client-go/tools/clientcmd"
@@ -304,7 +305,11 @@ func TestImportOverSSH(t *testing.T) {
 	if !ok || !strings.Contains(c.msg, "behind an SSH bastion through ops@node2") {
 		t.Fatalf("overlay = %+v", m.overlay)
 	}
+	// the first run of a new script can be slow (macOS checks it)
+	old := cmdWait
+	cmdWait = 3 * time.Second
 	press(m, "y")
+	cmdWait = old
 	calls, _ := os.ReadFile(log)
 	if want := "--kubeconfig " + path + " add node2 --jump ops@node2\n"; string(calls) != want {
 		t.Errorf("calls:\n%s\nwant:\n%s", calls, want)

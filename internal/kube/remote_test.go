@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -202,6 +203,7 @@ func fakeSSH(t *testing.T, home string) {
 if [ "$1" = -G ]; then echo "user x"; echo "hostname 10.0.0.5"; exit 0; fi
 for a; do last=$a; done
 echo "$@" >> "`+filepath.Join(bin, "log")+`"
+echo "banner of the host" >&2
 HOME="`+home+`" exec /bin/sh -c "$last"
 `), 0o755)
 	// sudo takes a password: never with -n, and with a tty when $SUDO_OK
@@ -232,7 +234,7 @@ func TestRemoteFetch(t *testing.T) {
 		f.probe = func(string, *clientcmdapi.Cluster, string) (bool, string) { return true, "" }
 		var out bytes.Buffer
 		f.SetStdout(&out)
-		f.SetStderr(&out)
+		f.SetStderr(io.Discard) // as os.Stderr while the TUI runs
 		err = f.Run()
 		return f, out.String(), err
 	}
@@ -249,6 +251,10 @@ func TestRemoteFetch(t *testing.T) {
 	}
 	if !strings.Contains(out, "checking whether the API server answers at https://10.0.0.5:6443") {
 		t.Errorf("output = %q", out)
+	}
+
+	if !strings.Contains(out, "banner of the host") {
+		t.Errorf("what ssh says on stderr is not shown: %q", out)
 	}
 
 	// a path, relative to the home and with a quote in it
